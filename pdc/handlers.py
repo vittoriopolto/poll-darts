@@ -1468,7 +1468,7 @@ async def on_pasted_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> b
 
 
 async def _offer_results(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, send, results, skipped: int,
-                         icon: str = "📋", unmatched_text: str = "righe senza partita corrispondente") -> None:
+                         icon: str = "📋") -> None:
     """Abbina i risultati letti alle partite delle sessioni recenti: propone ✅ Salva per quelle senza
     risultato, dice quali erano già inseriti e segnala quelli salvati diversamente."""
     d = db(ctx)
@@ -1492,36 +1492,39 @@ async def _offer_results(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, send, 
             same.append(m)
         else:
             diff.append((m, f))
-    names = {s.id: s.name for s in sessions}
     note = f"\n({skipped} partite non ancora finite, saltate)" if skipped else ""
-    unmatched = len(results) - len(found) - len(again)
-    extra = f"\n({unmatched} {unmatched_text})" if unmatched > 0 else ""
-    parts = []
-    if same:
-        parts.append(f"✓ Già inseriti ({len(same)}):\n" + "\n".join(match_line(m) for m in same))
-    if diff:
-        parts.append(f"⚠️ Salvati in modo diverso ({len(diff)}): controllali.\n" + "\n".join(
-            f"{match_line(m)}\n   letto: {escape(f.source)} → <code>/risultato_partita {m.id}</code>" for m, f in diff))
-    tail = ("\n\n" + "\n\n".join(parts)) if parts else ""
-    if not found:
-        if same or diff:
-            head = (f"{icon} Ho letto {len(results)} risultati: "
-                    + ("sono già tutti inseriti." if not diff and not unmatched else "niente di nuovo da salvare."))
-        else:
-            head = (f"{icon} Ho letto {len(results)} risultati ma nessuno corrisponde a una partita delle "
-                    f"sessioni di questi giorni.\nControlla con /sessioni.")
-        await send(head + tail + note + extra)
-        return
-    by_session: dict[int, list[str]] = {}
+
+    def label(m: Match, s1: int, s2: int) -> str:
+        n1, n2 = _split_flag(m.player1)[1], _split_flag(m.player2)[1]
+        return f"{escape(n1)} {s1} - {s2} {escape(n2)}"
+
+    by_source: dict[str, str] = {}
     for m in missing:
         if m.id in found:
-            by_session.setdefault(m.session_id, []).append(_found_text(m, found[m.id]))
-    blocks = [f"📁 <b>{escape(names[sid])}</b>\n" + "\n".join(lines) for sid, lines in by_session.items()]
+            f = found[m.id]
+            by_source[f.source] = f"{label(m, f.score1, f.score2)} 🆕 da salvare"
+    for m in same:
+        f = again[m.id]
+        by_source[f.source] = f"{label(m, f.score1, f.score2)} 🟢 confermato"
+    for m, f in diff:
+        saved_txt = escape(_winner_text(m))
+        by_source[f.source] = (f"{label(m, f.score1, f.score2)} ⚠️ diverso (salvato: {saved_txt}) → "
+                               f"<code>/risultato_partita {m.id}</code>")
+    lines = []
+    for a_, sa, sb, b_, line in results:
+        lines.append(by_source.get(line) or f"{escape(a_)} {sa} - {sb} {escape(b_)} ⚪ non è nelle sessioni")
+    head = f"{icon} Letti {len(results)} risultati:\n\n" + "\n".join(lines) + note
+    if not found:
+        if not same and not diff:
+            head += "\n\nNessuno corrisponde a una partita delle sessioni di questi giorni: controlla con /sessioni."
+        elif not diff and len(same) == len(results):
+            head += "\n\n✅ Sono già tutti inseriti."
+        await send(head)
+        return
     user_data["paste"] = {m_id: [f.winner, f.score1, f.score2] for m_id, f in found.items()}
-    await send(f"{icon} Trovati {len(found)} risultati da salvare:\n\n" + "\n\n".join(blocks) + tail + note
-               + extra + "\n\nLi salvo?", reply_markup=InlineKeyboardMarkup([[
-                   InlineKeyboardButton(f"✅ Salva {len(found)}", callback_data="lpok"),
-                   InlineKeyboardButton("❌ Annulla", callback_data="lpno")]]))
+    await send(head + f"\n\nSalvo i {len(found)} 🆕?", reply_markup=InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"✅ Salva {len(found)}", callback_data="lpok"),
+        InlineKeyboardButton("❌ Annulla", callback_data="lpno")]]))
 
 
 async def cb_paste_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1846,8 +1849,7 @@ async def _shots_report(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, user_data:
     todo = [m for m in items if not m.finished]
     if done:
         results = [(m.p1, m.s1, m.s2, m.p2, f"{m.p1} {m.s1}-{m.s2} {m.p2}") for m in done]
-        await _offer_results(ctx, user_data, send, results, 0, icon="📷",
-                             unmatched_text="partite lette non sono nelle sessioni di questi giorni")
+        await _offer_results(ctx, user_data, send, results, 0, icon="📷")
     if not todo:
         return
     known = await _known_names(ctx)

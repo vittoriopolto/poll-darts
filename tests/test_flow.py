@@ -759,7 +759,8 @@ async def scenario_lookup(monkeypatch):
     # incolla da diretta.it: il testo in privato viene abbinato alle partite mancanti
     upd, rep = make_update(text="Finale\nSmith R.\nSmith M.\n3\n6\n11 L\n\nFinale\nRossi A.\nBianchi B.\n6\n0\n11 L")
     await h.on_score_text(upd, ctx_p := make_ctx(bot, cfg, database))
-    assert "Trovati 1 risultati" in rep[0] and "PC Finals" in rep[0] and "1 righe senza partita" in rep[0]
+    assert "Letti 2 risultati" in rep[0] and "Ross Smith 3 - 6 Michael Smith 🆕 da salvare" in rep[0], rep[0]
+    assert "Rossi A. 6 - 0 Bianchi B. ⚪ non è nelle sessioni" in rep[0] and "Salvo i 1 🆕?" in rep[0]
     bot.calls.clear()
     upd, _ = make_cb("lpok")
     await h.cb_paste_answer(upd, ctx_p)
@@ -1012,7 +1013,8 @@ async def scenario_shots(monkeypatch):
     upd, _ = make_update()
     await h.on_photo(upd, ctx3)
     txt = bot.calls[-1][1][1]
-    assert "Trovati 2 risultati" in txt and "1 partite lette non sono nelle sessioni di questi giorni" in txt, txt
+    assert "Letti 3 risultati" in txt and "Bradley Brooks 4 - 6 Kim Huybrechts 🆕 da salvare" in txt, txt
+    assert "Michael Smith 2 - 6 Niels Zonneveld 🆕" in txt and "⚪ non è nelle sessioni" in txt
     upd, _ = make_cb("lpok")
     await h.cb_paste_answer(upd, ctx3)
     a, b = await database.get_matches(sid)
@@ -1022,12 +1024,13 @@ async def scenario_shots(monkeypatch):
     upd, _ = make_update()
     await h.on_photo(upd, make_ctx(bot, cfg, database))
     txt = bot.calls[-1][1][1]
-    assert "niente di nuovo da salvare" in txt and "Già inseriti (1)" in txt and "Bradley Brooks" in txt, txt
-    assert "Salvati in modo diverso (1)" in txt and f"/risultato_partita {b.id}" in txt and "Smith M. 6-3" in txt
+    assert "Bradley Brooks 4 - 6 Kim Huybrechts 🟢 confermato" in txt, txt
+    assert "Michael Smith 6 - 3 Niels Zonneveld ⚠️ diverso (salvato: Niels Zonneveld (2-6))" in txt
+    assert f"/risultato_partita {b.id}" in txt and "Salva" not in str(bot.calls[-1][2])
     reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", 4, 6)]])
     upd, _ = make_update()
     await h.on_photo(upd, make_ctx(bot, cfg, database))
-    assert "sono già tutti inseriti" in bot.calls[-1][1][1]
+    assert "🟢 confermato" in bot.calls[-1][1][1] and "Sono già tutti inseriti" in bot.calls[-1][1][1]
 
     # di nuovo le stesse partite da giocare: ci sono già tutte
     reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", time="14:00")]])
