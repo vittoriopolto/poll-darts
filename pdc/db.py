@@ -297,6 +297,11 @@ class DB:
     async def mark_closed(self, session_id: int) -> None:
         await self.pool.execute("UPDATE sessions SET closed_at = now() WHERE id = $1", session_id)
 
+    async def open_polls_count(self) -> int:
+        """Sessioni lanciate con i sondaggi ancora aperti."""
+        return await self.pool.fetchval(
+            "SELECT count(*) FROM sessions WHERE launched_at IS NOT NULL AND closed_at IS NULL")
+
     async def sessions_to_close(self, now: datetime) -> list[Session]:
         """Sessioni lanciate, con sondaggi ancora aperti e orario di chiusura già passato."""
         rows = await self.pool.fetch(
