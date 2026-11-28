@@ -120,7 +120,10 @@ Pubblica questa cartella in un repository GitHub (privato va benissimo).
 **Free tier di Render**: il servizio si addormenta dopo 15 minuti senza traffico e si risveglia alla
 prima richiesta (~30-60 secondi; Telegram riprova da solo, quindi nessun voto si perde). Mentre dorme
 però non esegue la chiusura programmata dei sondaggi: il bot li chiude al risveglio e comunque non
-conta i voti arrivati in ritardo. Per l'evento conviene una di queste:
+conta i voti arrivati in ritardo. Dalla versione con il job `keep_awake`, **finché ci sono sondaggi aperti** il bot chiama da solo il proprio
+`/health` ogni 10 minuti e quindi resta sveglio fino alla chiusura; se comunque si è fermato (es. riavvio), al
+risveglio chiude subito i sondaggi scaduti e lo scrive nel gruppo indicando l'orario previsto. Per il resto della
+giornata conviene una di queste:
 - un ping gratuito ogni 10 minuti su `https://<tuo-servizio>.onrender.com/health`
   (es. cron-job.org o UptimeRobot): 750 ore gratis al mese bastano per tenerlo sveglio sempre;
 - oppure il piano *Starter* (sempre acceso).

@@ -3,6 +3,7 @@
 Richiede TEST_DATABASE_URL (viene svuotato!). Senza, il test viene saltato.
 """
 import asyncio
+import dataclasses
 import itertools
 import os
 from datetime import datetime, timedelta, timezone
@@ -451,6 +452,16 @@ async def scenario():
     await h.cb_ranking(upd, ctx)
     assert bot.calls == [] and edits == []
 
+    # --- sondaggi aperti: il bot si tiene sveglio chiamando il proprio /health
+    pings = []
+    import pdc.handlers as hmod
+    real_ping = hmod._ping
+    hmod._ping = pings.append
+    cfg_pub = dataclasses.replace(cfg, public_url="https://bot.example/")
+    await h.keep_awake(make_ctx(bot, cfg_pub, database))
+    await h.keep_awake(make_ctx(bot, cfg, database))  # senza URL pubblico (polling): niente
+    assert pings == ["https://bot.example/health"]
+
     # --- chiusura: voti oltre l'orario ignorati, job chiude i sondaggi
     await database.pool.execute("UPDATE sessions SET starts_at = now() + interval '4 minutes'")
     st, _ = await database.record_vote("poll1000", 4, 1, datetime.now(timezone.utc))
@@ -461,6 +472,9 @@ async def scenario():
     bot.calls.clear()
     await h.close_due_polls(make_ctx(bot, cfg, database))
     assert bot.calls == []  # non richiude due volte
+    await h.keep_awake(make_ctx(bot, cfg_pub, database))
+    assert len(pings) == 1  # sondaggi chiusi: niente più ping
+    hmod._ping = real_ping
 
     # classifica: chi ha disattivato il tag compare senza @
     names = [r.display for r in await database.ranking()]

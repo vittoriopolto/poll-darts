@@ -968,8 +968,38 @@ async def on_poll_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
     log.info("voto %s user=%s choice=%s -> %s", pa.poll_id, user.id, choice, status)
 
 
+KEEP_AWAKE_EVERY = 600  # secondi: Render Free addormenta il servizio dopo 15 minuti senza richieste
+
+
+def _ping(url: str) -> None:
+    import urllib.request
+    req = urllib.request.Request(url, headers={"User-Agent": "poll-darts-keepalive"})
+    with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 (URL del servizio stesso)
+        r.read()
+
+
+async def keep_awake(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Job ricorrente: finché ci sono sondaggi aperti, il bot chiama il proprio /health dall'indirizzo pubblico.
+
+    Su Render Free il servizio si addormenta dopo 15 minuti senza richieste e, mentre dorme, non può chiudere
+    i sondaggi all'orario giusto né mandare il messaggio di chiusura. Con questo ping resta sveglio solo dal
+    lancio dei sondaggi alla loro chiusura."""
+    c = cfg(ctx)
+    if not c.public_url:
+        return
+    try:
+        if not await db(ctx).open_polls_count():
+            return
+        await asyncio.to_thread(_ping, c.public_url.rstrip("/") + "/health")
+    except Exception as e:  # il ping non deve mai far danni
+        log.warning("keep_awake: %s", e)
+
+
 async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Job ricorrente: chiude i sondaggi delle sessioni il cui orario di chiusura è passato."""
+    """Job ricorrente: chiude i sondaggi delle sessioni il cui orario di chiusura è passato.
+
+    È tutto nel database (orario di inizio, closed_at): dopo un riavvio o un risveglio recupera da solo le
+    chiusure saltate."""
     c, d = cfg(ctx), db(ctx)
     for s in await d.sessions_to_close(now_utc()):
         for m in await d.get_matches(s.id):
@@ -984,10 +1014,15 @@ async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if c.mute_mode == "chiusura":
             await unmute_group(ctx.bot, s.chat_id, await d.get_saved_permissions(s.id))
         n = await d.total_votes(s.id)
+        due = close_time(s, c)
+        late = ""
+        if now_utc() - due > timedelta(minutes=2):  # il bot era fermo (es. Render addormentato)
+            late = (f"\n(Chiusura prevista alle {due.astimezone(c.tz):%H:%M}: i voti arrivati dopo "
+                    f"quell'ora non contano.)")
         try:
             await ctx.bot.send_message(
                 s.chat_id, f"🔒 Sondaggi di <b>{escape(s.name)}</b> chiusi. Voti registrati: {n}.\n"
-                           f"Buon divertimento! 🎯", parse_mode=ParseMode.HTML)
+                           f"Buon divertimento! 🎯{late}", parse_mode=ParseMode.HTML)
         except TelegramError:
             log.exception("messaggio di chiusura fallito")
 
@@ -2690,6 +2725,7 @@ def setup(app: Application) -> None:
     app.add_handler(MessageHandler(filters.ChatType.GROUPS, on_group_message), group=1)
     app.add_error_handler(on_error)
     app.job_queue.run_repeating(close_due_polls, interval=30, first=5, name="close_due_polls")
+    app.job_queue.run_repeating(keep_awake, interval=KEEP_AWAKE_EVERY, first=60, name="keep_awake")
 
 
 BOT_COMMANDS_PRIVATE = [
