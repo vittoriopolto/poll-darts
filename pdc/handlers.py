@@ -133,7 +133,8 @@ HELP_ADMIN = (
     "/eventi – elenco eventi\n"
     "/sessione_evento <i>id_sessione</i> <i>id_evento</i>|nessuno – sposta una sessione\n"
     "/orario_sessione <i>id</i> <i>orario</i> – corregge l'orario di inizio (se la chiusura è già passata chiude "
-    "subito i sondaggi e toglie i voti arrivati dopo)\n\n"
+    "subito i sondaggi e toglie i voti arrivati dopo)\n"
+    "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della sessione e lo scrive nel gruppo\n\n"
     "<b>Comandi admin (in privato)</b>\n"
     "/crea_sessione – crea una sessione (nome, partite, orario)\n"
     "/sessioni – ultime sessioni con le partite e i loro ID\n"
@@ -1002,31 +1003,36 @@ async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
     È tutto nel database (orario di inizio, closed_at): dopo un riavvio o un risveglio recupera da solo le
     chiusure saltate."""
+    for s in await db(ctx).sessions_to_close(now_utc()):
+        await _close_session(ctx, s)
+
+
+async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: bool = False) -> None:
+    """Ferma i sondaggi di una sessione, la segna chiusa e lo annuncia nel gruppo."""
     c, d = cfg(ctx), db(ctx)
-    for s in await d.sessions_to_close(now_utc()):
-        for m in await d.get_matches(s.id):
-            if m.poll_message_id:
-                try:
-                    await ctx.bot.stop_poll(s.chat_id, m.poll_message_id)
-                except BadRequest as e:  # già chiuso (es. via close_date) o messaggio cancellato
-                    log.info("stop_poll %s: %s", m.id, e)
-                except TelegramError:
-                    log.exception("stop_poll fallito")
-        await d.mark_closed(s.id)
-        if c.mute_mode == "chiusura":
-            await unmute_group(ctx.bot, s.chat_id, await d.get_saved_permissions(s.id))
-        n = await d.total_votes(s.id)
-        due = close_time(s, c)
-        late = ""
-        if now_utc() - due > timedelta(minutes=2):  # il bot era fermo (es. Render addormentato)
-            late = (f"\n(Chiusura prevista alle {due.astimezone(c.tz):%H:%M}: i voti arrivati dopo "
-                    f"quell'ora non contano.)")
-        try:
-            await ctx.bot.send_message(
-                s.chat_id, f"🔒 Sondaggi di <b>{escape(s.name)}</b> chiusi. Voti registrati: {n}.\n"
-                           f"Buon divertimento! 🎯{late}", parse_mode=ParseMode.HTML)
-        except TelegramError:
-            log.exception("messaggio di chiusura fallito")
+    for m in await d.get_matches(s.id):
+        if m.poll_message_id:
+            try:
+                await ctx.bot.stop_poll(s.chat_id, m.poll_message_id)
+            except BadRequest as e:  # già chiuso (es. via close_date) o messaggio cancellato
+                log.info("stop_poll %s: %s", m.id, e)
+            except TelegramError:
+                log.exception("stop_poll fallito")
+    await d.mark_closed(s.id)
+    if c.mute_mode == "chiusura":
+        await unmute_group(ctx.bot, s.chat_id, await d.get_saved_permissions(s.id))
+    n = await d.total_votes(s.id)
+    due = close_time(s, c)
+    late = ""
+    if not manual and now_utc() - due > timedelta(minutes=2):  # il bot era fermo (es. Render addormentato)
+        late = (f"\n(Chiusura prevista alle {due.astimezone(c.tz):%H:%M}: i voti arrivati dopo "
+                f"quell'ora non contano.)")
+    try:
+        await ctx.bot.send_message(
+            s.chat_id, f"🔒 Sondaggi di <b>{escape(s.name)}</b> chiusi. Voti registrati: {n}.\n"
+                       f"Buon divertimento! 🎯{late}", parse_mode=ParseMode.HTML)
+    except TelegramError:
+        log.exception("messaggio di chiusura fallito")
 
 
 # ---------------------------------------------------------------- step 3: /risultati_sessione
@@ -2303,6 +2309,28 @@ async def cmd_session_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     await reply(update, f"Sessione <b>#{s.id} {escape(s.name)}</b> → evento <b>#{ev.id} {escape(ev.name)}</b>.")
 
 
+async def cmd_close_polls(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/chiudi_sondaggi <id>: chiude subito i sondaggi di una sessione e lo annuncia nel gruppo."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    sid = parse_session_arg(ctx)
+    s = await d.get_session(sid) if sid else None
+    if not s:
+        await reply(update, "Uso: /chiudi_sondaggi <i>id_sessione</i>")
+        return
+    if not s.launched_at:
+        await reply(update, f"La sessione #{s.id} non è ancora stata lanciata: non ci sono sondaggi da chiudere.")
+        return
+    if s.closed_at:
+        await reply(update, f"I sondaggi della sessione #{s.id} sono già chiusi.")
+        return
+    await _close_session(ctx, s, manual=True)
+    await reply(update, f"🔒 Sondaggi di <b>#{s.id} {escape(s.name)}</b> chiusi, con il messaggio nel gruppo.\n"
+                        f"Se andavano chiusi prima e vuoi togliere i voti arrivati dopo, usa "
+                        f"<code>/orario_sessione {s.id} gg/mm hh:mm</code> con l'orario di inizio giusto.")
+
+
 async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """/orario_sessione <id> <orario>: corregge l'orario di inizio (e quindi di chiusura dei sondaggi).
 
@@ -2333,7 +2361,7 @@ async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         if removed:
             lines.append(f"🗑 Tolti {removed} voti arrivati dopo la chiusura.")
         if s.launched_at and not s.closed_at:
-            await close_due_polls(ctx)
+            await _close_session(ctx, await d.get_session(s.id))
             lines.append("🔒 Sondaggi chiusi ora, con il messaggio nel gruppo.")
     elif s.closed_at:
         lines.append("⚠️ I sondaggi di questa sessione erano già chiusi: Telegram non permette di riaprirli.")
@@ -2745,6 +2773,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("eventi", cmd_events))
     app.add_handler(CommandHandler("sessione_evento", cmd_session_event))
     app.add_handler(CommandHandler("orario_sessione", cmd_session_time))
+    app.add_handler(CommandHandler("chiudi_sondaggi", cmd_close_polls))
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
@@ -2775,6 +2804,7 @@ BOT_COMMANDS_PRIVATE = [
     ("crea_sessione", "Crea una sessione di sondaggi"),
     ("sessioni", "Elenco sessioni"),
     ("orario_sessione", "Correggi orario: /orario_sessione id 28/11 14:00"),
+    ("chiudi_sondaggi", "Chiudi subito i sondaggi: /chiudi_sondaggi id"),
     ("partite", "Elenco partite di una sessione: /partite id"),
     ("tabellone", "Immagine del tabellone dell'evento"),
     ("tabellone_imposta", "Accoppiamenti del 1° turno del tabellone"),

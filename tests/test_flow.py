@@ -1061,6 +1061,21 @@ async def scenario_session_time():
     upd, rep = make_update()
     await h.cmd_session_time(upd, make_ctx(bot, cfg, database, [str(sid), "boh"]))
     assert "Formato orario" in rep[0]
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    assert "già chiusi" in rep[0]
+    sid2 = await database.create_session("Domenica", datetime.now(TZ) + timedelta(days=1), ADMIN, [("E", "F")])
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "non è ancora stata lanciata" in rep[0]
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    bot.calls.clear()
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "chiusi, con il messaggio nel gruppo" in rep[0]
+    assert [c[0] for c in bot.calls] == ["stop", "msg"] and "Chiusura prevista" not in bot.calls[-1][1][1]
+    assert (await database.get_session(sid2)).closed_at is not None
     await database.close()
 
 
