@@ -131,7 +131,9 @@ HELP_ADMIN = (
     "/start_event <i>nome</i> – apre un evento: le sessioni create da ora finiscono lì\n"
     "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
     "/eventi – elenco eventi\n"
-    "/sessione_evento <i>id_sessione</i> <i>id_evento</i>|nessuno – sposta una sessione\n\n"
+    "/sessione_evento <i>id_sessione</i> <i>id_evento</i>|nessuno – sposta una sessione\n"
+    "/orario_sessione <i>id</i> <i>orario</i> – corregge l'orario di inizio (se la chiusura è già passata chiude "
+    "subito i sondaggi e toglie i voti arrivati dopo)\n\n"
     "<b>Comandi admin (in privato)</b>\n"
     "/crea_sessione – crea una sessione (nome, partite, orario)\n"
     "/sessioni – ultime sessioni con le partite e i loro ID\n"
@@ -2301,6 +2303,43 @@ async def cmd_session_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     await reply(update, f"Sessione <b>#{s.id} {escape(s.name)}</b> → evento <b>#{ev.id} {escape(ev.name)}</b>.")
 
 
+async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/orario_sessione <id> <orario>: corregge l'orario di inizio (e quindi di chiusura dei sondaggi).
+
+    Se la nuova chiusura è già passata: toglie i voti arrivati dopo e chiude subito i sondaggi."""
+    if not is_admin(update, ctx):
+        return
+    c, d = cfg(ctx), db(ctx)
+    usage = ("Uso: /orario_sessione <i>id</i> <i>orario</i>\nEsempi: <code>/orario_sessione 6 28/11 14:00</code>, "
+             "<code>/orario_sessione 6 oggi 14:00</code>")
+    if len(ctx.args) < 2 or not ctx.args[0].lstrip("#").isdigit():
+        await reply(update, usage)
+        return
+    s = await d.get_session(int(ctx.args[0].lstrip("#")))
+    if not s:
+        await reply(update, "Sessione non trovata.")
+        return
+    try:
+        start = parse_start(" ".join(ctx.args[1:]), c.tz)
+    except ParseError as e:
+        await reply(update, f"⚠️ {escape(str(e))}\n\n{usage}")
+        return
+    await d.set_session_start(s.id, start)
+    closes = start - timedelta(minutes=c.close_minutes_before)
+    lines = [f"⏰ Sessione <b>#{s.id} {escape(s.name)}</b>: inizio {fmt_dt(start, c.tz)}, "
+             f"chiusura sondaggi {fmt_dt(closes, c.tz)}."]
+    if closes <= now_utc():
+        removed = await d.delete_votes_after(s.id, closes)
+        if removed:
+            lines.append(f"🗑 Tolti {removed} voti arrivati dopo la chiusura.")
+        if s.launched_at and not s.closed_at:
+            await close_due_polls(ctx)
+            lines.append("🔒 Sondaggi chiusi ora, con il messaggio nel gruppo.")
+    elif s.closed_at:
+        lines.append("⚠️ I sondaggi di questa sessione erano già chiusi: Telegram non permette di riaprirli.")
+    await reply(update, "\n".join(lines))
+
+
 # ---------------------------------------------------------------- feedback (/crea_feedback, /consigli)
 
 FB_QUESTION, FB_OPTION, FB_MORE = range(10, 13)
@@ -2705,6 +2744,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("end_event", cmd_end_event))
     app.add_handler(CommandHandler("eventi", cmd_events))
     app.add_handler(CommandHandler("sessione_evento", cmd_session_event))
+    app.add_handler(CommandHandler("orario_sessione", cmd_session_time))
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
@@ -2734,6 +2774,7 @@ BOT_COMMANDS_PRIVATE = [
     ("eventi", "Elenco eventi"),
     ("crea_sessione", "Crea una sessione di sondaggi"),
     ("sessioni", "Elenco sessioni"),
+    ("orario_sessione", "Correggi orario: /orario_sessione id 28/11 14:00"),
     ("partite", "Elenco partite di una sessione: /partite id"),
     ("tabellone", "Immagine del tabellone dell'evento"),
     ("tabellone_imposta", "Accoppiamenti del 1° turno del tabellone"),

@@ -297,6 +297,15 @@ class DB:
     async def mark_closed(self, session_id: int) -> None:
         await self.pool.execute("UPDATE sessions SET closed_at = now() WHERE id = $1", session_id)
 
+    async def set_session_start(self, session_id: int, starts_at: datetime) -> None:
+        await self.pool.execute("UPDATE sessions SET starts_at = $2 WHERE id = $1", session_id, starts_at)
+
+    async def delete_votes_after(self, session_id: int, cutoff: datetime) -> int:
+        """Cancella i voti dati all'orario di chiusura o dopo. Ritorna quanti."""
+        return await self.pool.fetchval(
+            "WITH d AS (DELETE FROM votes v USING matches m WHERE m.id = v.match_id AND m.session_id = $1 "
+            "AND v.voted_at >= $2 RETURNING 1) SELECT count(*) FROM d", session_id, cutoff)
+
     async def open_polls_count(self) -> int:
         """Sessioni lanciate con i sondaggi ancora aperti."""
         return await self.pool.fetchval(

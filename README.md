@@ -14,6 +14,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | privato o gruppo (admin) | `/end_event [ID o nome]` | chiude l'evento (senza argomenti: quello in corso). I risultati si possono inserire anche dopo |
 | privato (admin) | `/eventi` | elenco eventi con numero di sessioni |
 | privato (admin) | `/sessione_evento ID_SESSIONE ID_EVENTO` | sposta una sessione in un altro evento (`nessuno` per toglierla) |
+| privato o gruppo (admin) | `/orario_sessione ID ORARIO` | corregge l'orario di inizio (es. `/orario_sessione 6 28/11 14:00`). Se la nuova chiusura è già passata toglie i voti arrivati dopo e chiude subito i sondaggi con il messaggio nel gruppo |
 | privato (admin) | `/crea_sessione` | chiede nome, partite (`GIOCATORE 1 - GIOCATORE 2`, una per riga) e orario di inizio; salva e restituisce l'**ID sessione** |
 | gruppo (admin) | `/lancia_sondaggi ID` | muta il gruppo, pubblica la copertina "PDC180 POLL" e un sondaggio per partita, poi riapre il gruppo |
 | gruppo (admin) | `/lancia_sondaggi ID mancanti` | pubblica solo i sondaggi che non sono andati a buon fine (es. *Timed out*), senza copertina e senza mutare. Prima cancella dal gruppo l'eventuale sondaggio comparso comunque: il bot non lo conosce e i suoi voti non verrebbero contati |
