@@ -1029,3 +1029,55 @@ async def scenario_shots(monkeypatch):
 
 def test_shots_flow(monkeypatch):
     asyncio.run(scenario_shots(monkeypatch))
+
+
+async def scenario_session_time():
+    """/orario_sessione: sessione creata col giorno sbagliato (chiusura domani) corretta a partite iniziate."""
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    sid = await database.create_session("Sabato", datetime.now(TZ) + timedelta(days=1), ADMIN, [("A", "B"), ("C", "D")])
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    m1, m2 = await database.get_matches(sid)
+    now = datetime.now(timezone.utc)
+    await database.upsert_user(5, "u5", "N", None, GROUP, None)
+    await database.upsert_user(6, "u6", "N", None, GROUP, None)
+    assert (await database.record_vote(m1.poll_id, 5, 1, now - timedelta(hours=2)))[0] == "ok"   # prima dell'inizio
+    assert (await database.record_vote(m2.poll_id, 6, 2, now - timedelta(minutes=10)))[0] == "ok"  # a partite iniziate
+    start = (datetime.now(TZ) - timedelta(minutes=30)).strftime("%d/%m %H:%M")
+    bot.calls.clear()
+    upd, rep = make_update()
+    await h.cmd_session_time(upd, make_ctx(bot, cfg, database, [str(sid)] + start.split()))
+    assert "Tolti 1 voti" in rep[0] and "Sondaggi chiusi ora" in rep[0], rep[0]
+    assert [c[0] for c in bot.calls] == ["stop", "stop", "msg"]
+    assert "Chiusura prevista alle" in bot.calls[-1][1][1]
+    assert await database.total_votes(sid) == 1
+    upd, rep = make_update()
+    await h.cmd_session_time(upd, make_ctx(bot, cfg, database, [str(sid), "boh"]))
+    assert "Formato orario" in rep[0]
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    assert "già chiusi" in rep[0]
+    sid2 = await database.create_session("Domenica", datetime.now(TZ) + timedelta(days=1), ADMIN, [("E", "F")])
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "non è ancora stata lanciata" in rep[0]
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    bot.calls.clear()
+    upd, rep = make_update()
+    await h.cmd_close_polls(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "chiusi, con il messaggio nel gruppo" in rep[0]
+    assert [c[0] for c in bot.calls] == ["stop", "msg"] and "Chiusura prevista" not in bot.calls[-1][1][1]
+    assert (await database.get_session(sid2)).closed_at is not None
+    await database.close()
+
+
+def test_session_time():
+    asyncio.run(scenario_session_time())
