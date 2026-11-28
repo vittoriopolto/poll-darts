@@ -131,3 +131,12 @@ def test_flag_junk_before_name():
     assert (r.name, r.status, r.read) == ("Mickey Mansell", "ok", "Mansell M.")
     assert ocr.resolve_name("La Ltd Hurrell J.", known).name == "James Hurrell"
     assert ocr.resolve_name("Hi Rock J.", known).status == "new"
+
+
+def test_live_match_is_not_a_result():
+    # in corso: il lettore dei punti trova "114" o "8 5" su una riga -> LIVE, niente risultato
+    words = rows_for([("Brooks B.", "Huybrechts K."), ("Doets K.", "Hood J.")])
+    reads = iter([3, 6, 5, ocr.LIVE])
+    got = ocr.parse_words(words, W, score_reader=lambda cy, h: next(reads))
+    assert (got[0].s1, got[0].s2) == (3, 6) and got[0].finished
+    assert (got[1].s1, got[1].s2) == (None, None) and not got[1].finished

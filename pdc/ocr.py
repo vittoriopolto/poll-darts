@@ -64,6 +64,8 @@ class ShotMatch:
 PARTICLES = {"van", "de", "der", "den", "von", "da", "di", "del", "la", "le", "du", "ten", "ter", "mac", "st"}
 _INITIAL = re.compile(r"^[A-ZÀ-Þ](?:\.[A-ZÀ-Þ])?\.?$")
 _SURNAME = re.compile(r"^[A-Za-zÀ-ÖØ-öø-ÿĀ-ž'’\-]{2,}$")
+LIVE = -1        # dal lettore dei punti: partita in corso
+MAX_LEGS = 20    # punteggio finale più alto possibile (leg o set vinti)
 _TIME = re.compile(r"^([01]?\d|2[0-3])[:.]([0-5]\d)$")
 _SCORE = re.compile(r"^\d{1,2}$")
 
@@ -208,8 +210,11 @@ def parse_words(words: list[Word], width: int, score_reader=None) -> list[ShotMa
                     break
             # con l'orario è da giocare: niente punti da cercare
             if score_reader and sm.time is None and (a.score is None or b.score is None):
-                a.score = a.score if a.score is not None else score_reader(a.cy, a.h)
-                b.score = b.score if b.score is not None else score_reader(b.cy, b.h)
+                # altezza tipica di una riga, non quella della riga: un nome in grassetto la allarga
+                a.score = a.score if a.score is not None else score_reader(a.cy, h)
+                b.score = b.score if b.score is not None else score_reader(b.cy, h)
+            if LIVE in (a.score, b.score):
+                a.score = b.score = None  # partita in corso: niente risultato
             if a.score is not None and b.score is not None and sm.time is None:
                 sm.s1, sm.s2 = a.score, b.score
             out.append(sm)
@@ -257,6 +262,7 @@ def read_image_sync(data: bytes) -> list[ShotMatch]:
     if not available():
         raise OcrError("l'OCR (tesserocr) non è installato sul server.")
     import tesserocr
+    from PIL import ImageOps
 
     try:
         im = _prepare(data)
@@ -272,16 +278,26 @@ def read_image_sync(data: bytes) -> list[ShotMatch]:
             tsv = api.GetTSVText(0)
 
             def score_reader(cy: float, h: float) -> int | None:
-                """Punti a destra di un nome: ritaglia la riga (senza il riquadro LIVE) e legge solo cifre."""
-                box = (int(im.width * 0.5), max(0, int(cy - h * 0.9)), int(im.width * 0.9),
-                       min(im.height, int(cy + h * 0.9)))
+                """Punti a destra di un nome: ritaglia la riga (stretta, per non prendere "11 L" o "Leg 9" che
+                stanno tra le due righe) e legge solo cifre. LIVE = partita in corso (punti ancora da fare come
+                "114" o due numeri "8 5"): non è un risultato."""
+                box = (int(im.width * 0.5), max(0, int(cy - h * 0.6)), int(im.width * 0.985),
+                       min(im.height, int(cy + h * 0.6)))
                 crop = im.crop(box)
-                if crop.getextrema()[0] > 200:  # riga vuota
+                # solo la parte con l'inchiostro, più un bordo bianco: Tesseract legge meglio le cifre isolate
+                bb = ImageOps.invert(crop).point(lambda v: 255 if v > 80 else 0).getbbox()
+                if not bb:  # riga vuota
                     return None
+                crop = crop.crop((max(0, bb[0] - 4), 0, min(crop.width, bb[2] + 4), crop.height))
+                crop = ImageOps.expand(crop, border=12, fill=255)
                 digits.SetImage(crop)
                 digits.SetSourceResolution(300)
-                nums = [t for t in digits.GetUTF8Text().split() if _SCORE.match(t)]
-                return int(nums[-1]) if nums and int(nums[-1]) <= 30 else None
+                toks = [t for t in digits.GetUTF8Text().split() if any(ch.isdigit() for ch in t)]
+                if not toks:
+                    return None
+                if len(toks) == 1 and _SCORE.match(toks[0]) and int(toks[0]) <= MAX_LEGS:
+                    return int(toks[0])
+                return LIVE
 
             return parse_words(parse_tsv(tsv), im.width, score_reader=score_reader)
         finally:

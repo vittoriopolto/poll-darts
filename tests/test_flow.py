@@ -1012,11 +1012,22 @@ async def scenario_shots(monkeypatch):
     upd, _ = make_update()
     await h.on_photo(upd, ctx3)
     txt = bot.calls[-1][1][1]
-    assert "Trovati 2 risultati" in txt and "1 partite lette non sono tra quelle senza risultato" in txt, txt
+    assert "Trovati 2 risultati" in txt and "1 partite lette non sono nelle sessioni di questi giorni" in txt, txt
     upd, _ = make_cb("lpok")
     await h.cb_paste_answer(upd, ctx3)
     a, b = await database.get_matches(sid)
     assert (a.winner, a.score1, a.score2) == (2, 4, 6) and (b.winner, b.score1, b.score2) == (2, 2, 6)
+    # stessa foto di nuovo: già inseriti; un risultato letto diverso da quello salvato viene segnalato
+    reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", 4, 6), ShotMatch("Smith M.", "Zonneveld N.", 6, 3)]])
+    upd, _ = make_update()
+    await h.on_photo(upd, make_ctx(bot, cfg, database))
+    txt = bot.calls[-1][1][1]
+    assert "niente di nuovo da salvare" in txt and "Già inseriti (1)" in txt and "Bradley Brooks" in txt, txt
+    assert "Salvati in modo diverso (1)" in txt and f"/risultato_partita {b.id}" in txt and "Smith M. 6-3" in txt
+    reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", 4, 6)]])
+    upd, _ = make_update()
+    await h.on_photo(upd, make_ctx(bot, cfg, database))
+    assert "sono già tutti inseriti" in bot.calls[-1][1][1]
 
     # di nuovo le stesse partite da giocare: ci sono già tutte
     reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", time="14:00")]])
