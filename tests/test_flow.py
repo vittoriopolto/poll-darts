@@ -1095,3 +1095,74 @@ async def scenario_session_time():
 
 def test_session_time():
     asyncio.run(scenario_session_time())
+
+
+async def scenario_winner():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+
+    # riga WINNER nell'elenco: sondaggio in più con i 4 giocatori
+    ctx = make_ctx(bot, cfg, database)
+    upd, rep = make_update()
+    await h.new_session_start(upd, ctx)
+    await h.new_session_name(make_update(text="Semifinali")[0], ctx)
+    upd, rep = make_update(text="Littler - Humphries\nWINNER\nVan Gerwen - Price")
+    assert await h.new_session_matches(upd, ctx) == h.ASK_START
+    start = datetime.now(TZ) + timedelta(hours=2)
+    upd, rep = make_update(text=start.strftime("%d/%m/%Y %H:%M"))
+    await h.new_session_time(upd, ctx)
+    assert "VINCE L" in rep[0] and "Littler, Humphries, Van Gerwen, Price" in rep[0]
+    upd, edits = make_cb("new:save")
+    await h.new_session_confirm(upd, ctx)
+    ms = await database.get_matches(1)
+    assert [m.options for m in ms] == [None, None, ["Littler", "Humphries", "Van Gerwen", "Price"]]
+
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1"]))
+    polls = [c for c in bot.calls if c[0] == "poll"]
+    assert polls[2][1][1] == f"🏆 VINCE L'EVENTO ({h.WINNER_POINTS} punti)"
+    assert polls[2][1][2] == ["Littler", "Humphries", "Van Gerwen", "Price"]
+    wpoll = (await database.get_matches(1))[2].poll_id
+
+    # voti: 222 dice Van Gerwen (opzione 3), 333 dice Price (4)
+    await h.on_poll_answer(vote(wpoll, 222, [2]), make_ctx(bot, cfg, database))
+    await h.on_poll_answer(vote(wpoll, 333, [3]), make_ctx(bot, cfg, database))
+
+    # risultato: 4 bottoni, nessun punteggio; vince Van Gerwen
+    wm = (await database.get_matches(1))[2]
+    kb = h._result_keyboard(wm, "s")
+    assert [r[0].text for r in kb.inline_keyboard[:4]] == ["🏆 Littler", "🏆 Humphries", "🏆 Van Gerwen", "🏆 Price"]
+    upd, edits = make_cb(f"r:s:{wm.id}:3")
+    await h.cb_result(upd, make_ctx(bot, cfg, database))
+    assert "Van Gerwen" in edits[-1] and "Punti" not in edits[-1], edits
+    rk = {r.user_id: r.points for r in await database.ranking(session_id=1)}
+    assert rk == {222: h.WINNER_POINTS, 333: 0}
+    assert "<b>Van Gerwen</b>" in h.match_line(await database.get_match(wm.id))
+
+    # /aggiungi_winner su sessione già lanciata (es. creata da screenshot) + lancio dei mancanti
+    sid2 = await database.create_session("Da screenshot", datetime.now(TZ) + timedelta(hours=3), ADMIN,
+                                         [("A", "B"), ("C", "D")])
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    upd, rep = make_update()
+    await h.cmd_add_winner(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "mancanti" in rep[0], rep
+    upd, rep = make_update()
+    await h.cmd_add_winner(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert "già" in rep[0]
+    n = len(bot.calls)
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2), "mancanti"]))
+    new_polls = [c for c in bot.calls[n:] if c[0] == "poll"]
+    assert len(new_polls) == 1 and new_polls[0][1][2] == ["A", "B", "C", "D"]
+    await database.close()
+
+
+def test_winner_flow():
+    asyncio.run(scenario_winner())

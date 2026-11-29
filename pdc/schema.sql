@@ -111,3 +111,9 @@ CREATE TABLE IF NOT EXISTS brackets (
     draw        JSONB NOT NULL,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Aggiunto dopo: sondaggio "VINCE L'EVENTO" (riga WINNER nell'elenco partite) con più opzioni.
+-- options NULL = partita normale a due; altrimenti winner e choice vanno da 1 a N.
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS options TEXT[];
+ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_winner_check;
+ALTER TABLE votes DROP CONSTRAINT IF EXISTS votes_choice_check;

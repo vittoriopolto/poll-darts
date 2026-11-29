@@ -15,6 +15,20 @@ class ParseError(ValueError):
     pass
 
 
+_WINNER_LINE = re.compile(r"^\W*(winner|vincitore|vince l'evento)\W*$", re.IGNORECASE)
+
+
+def split_winner(text: str) -> tuple[str, bool]:
+    """Toglie dall'elenco le righe "WINNER" (sondaggio su chi vince l'evento). Ritorna (resto, c'era?)."""
+    keep, found = [], False
+    for raw in text.splitlines():
+        if _WINNER_LINE.match(_PREFIX.sub("", raw).strip()):
+            found = True
+        else:
+            keep.append(raw)
+    return "\n".join(keep), found
+
+
 def parse_matches(text: str) -> list[tuple[str, str]]:
     """Una partita per riga, formato 'GIOCATORE 1 - GIOCATORE 2'."""
     matches: list[tuple[str, str]] = []
