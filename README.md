@@ -25,6 +25,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | gruppo / privato | `/ranking` | classifica globale (nel gruppo: tutte le sessioni lanciate in quel gruppo) |
 | gruppo / privato | `/ranking_evento [ID o nome]` | classifica di un evento (default: quello in corso, o l'ultimo chiuso) |
 | gruppo / privato | `/ranking_sessione [ID]` | classifica di una sessione (default: l'ultima lanciata nel gruppo) |
+| gruppo / privato | `/classifica_finale [ID o nome]` | immagine col **podio** dell'evento (default: quello in corso, o l'ultimo chiuso): nome evento, date della prima e dell'ultima sessione, 1° al centro, 2° a sinistra, 3° a destra. I pari merito stanno insieme sullo stesso gradino. Da admin in privato: anteprima e bottone *📣 Manda sul gruppo* |
 | gruppo / privato | `/ranking_txt`, `/ranking_evento_txt`, `/ranking_sessione_txt` | stessa classifica ma solo testo (niente immagine) e con i nomi **senza @**, così nessuno riceve notifiche |
 | privato (admin) | `/sessioni` | elenco sessioni (dalla più recente per orario di inizio) con stato e risultati inseriti, e sotto le partite: tocca ✏️ accanto a una partita per aprire subito l'inserimento del suo risultato |
 | privato (admin) | `/risultato_partita ID` | dà o corregge il risultato di una sola partita (bottoni come in `/risultati_sessione`, più *Annulla*) |

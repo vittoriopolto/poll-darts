@@ -452,6 +452,74 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
     return _png(img)
 
 
+def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]], footer: str = "") -> bytes:
+    """Classifica finale di un evento come podio, nel formato della copertina (1280x720).
+
+    steps: fino a 3 gradini (1°, 2°, 3°), ognuno con le persone a pari merito come (nome, punti).
+    Il 1° sta al centro, il 2° a sinistra, il 3° a destra."""
+    W, H = 1280, 720
+    img = _background(W, H)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, 8), fill=RED)
+    _paste_logo(img, W - 115, 115, 180)
+
+    # titolo centrato: "CLASSIFICA" bianco, "FINALE" rosso (come "PDC" + "180")
+    title = "CLASSIFICA FINALE"
+    max_tw = W - 2 * 240
+    tf = _shrink(d, title, 76, max_tw, _title_font)
+    first, _, rest = title.partition(" ")
+    tx = (W - d.textlength(title, font=tf)) / 2
+    d.text((tx, 30), first, font=tf, fill=WHITE)
+    d.text((tx + d.textlength(first + " ", font=tf), 30), rest, font=tf, fill=RED)
+    ef = _shrink(d, event_name, 46, max_tw)
+    en = _fit(d, event_name, ef, max_tw)
+    d.text(((W - d.textlength(en, font=ef)) / 2, 128), en, font=ef, fill=WHITE)
+    df = _font(28)
+    d.text(((W - d.textlength(dates, font=df)) / 2, 190), dates, font=df, fill=CREAM)
+
+    # gradini: (indice in steps, x0, larghezza, altezza, colore)
+    base = H - 40
+    blocks = [(1, 150, 320, 150, BLUE), (0, 480, 320, 215, RED), (2, 810, 320, 105, CREAM)]
+    for idx, x0, bw, bh, col in blocks:
+        top = base - bh
+        d.rectangle((x0, top, x0 + bw, base), fill=col)
+        d.rectangle((x0, top, x0 + bw, top + 6), fill=WHITE if col != CREAM else (250, 240, 215))
+        nf = _title_font(96 if idx == 0 else 76)
+        num = str(idx + 1)
+        nw = d.textlength(num, font=nf)
+        d.text((x0 + (bw - nw) / 2, top + (bh - (96 if idx == 0 else 76)) / 2 - 12), num, font=nf,
+               fill=BG if col == CREAM else WHITE)
+        people = steps[idx] if idx < len(steps) else []
+        if not people:
+            continue
+        # sopra il gradino: i punti, e sopra ancora i nomi (più di uno = pari merito)
+        pts = people[0][1]
+        pf = _font(26, True)
+        pl = f"{pts} punt{'o' if pts == 1 else 'i'}" + (" · pari merito" if len(people) > 1 else "")
+        y = top - 42
+        d.text((x0 + (bw - d.textlength(pl, font=pf)) / 2, y), pl, font=pf, fill=col if col != BLUE else (120, 150, 255))
+        shown = people[:4]
+        extra = len(people) - len(shown)
+        if extra:
+            shown = people[:3]
+            extra = len(people) - 3
+        size = 44 if len(shown) == 1 else 34 if len(shown) == 2 else 28
+        maxw = bw + 20
+        lines = [n for n, _ in shown] + ([f"+{extra} a pari merito"] if extra else [])
+        fonts = [_shrink(d, n, size, maxw, min_size=20) for n in lines]
+        fonts = [min(fonts, key=lambda f: f.size)] * len(lines)  # stessa grandezza per tutti
+        lh = fonts[0].size + 10
+        y -= 8 + lh * len(lines)
+        for i, (name, f) in enumerate(zip(lines, fonts)):
+            name = _fit(d, name, f, maxw)
+            fill = MUTED if extra and i == len(lines) - 1 else WHITE
+            d.text((x0 + (bw - d.textlength(name, font=f)) / 2, y + i * lh), name, font=f, fill=fill)
+    if footer:
+        ff = _font(20)
+        d.text(((W - d.textlength(footer, font=ff)) / 2, H - 32), footer, font=ff, fill=MUTED)
+    return _png(img)
+
+
 def chunks(rows: list, size: int = 30) -> list[list]:
     """Una classifica lunga viene divisa in più immagini: prima quante ne servono (max `size` righe
     l'una), poi le righe distribuite in modo equo (es. 80 righe → 3 immagini da 27, 27, 26)."""
@@ -467,4 +535,4 @@ def chunks(rows: list, size: int = 30) -> list[list]:
     return out
 
 
-__all__ = ["cover_image", "ranking_image", "feedback_image", "bracket_image", "chunks"]
+__all__ = ["cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "chunks"]
