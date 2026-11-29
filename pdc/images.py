@@ -485,7 +485,7 @@ def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]]
         d.rectangle((x0, top, x0 + bw, base), fill=col)
         d.rectangle((x0, top, x0 + bw, top + 6), fill=WHITE if col != CREAM else (250, 240, 215))
         nf = _title_font(96 if idx == 0 else 76)
-        num = str(idx + 1)
+        num = f"{idx + 1}°"
         nw = d.textlength(num, font=nf)
         d.text((x0 + (bw - nw) / 2, top + (bh - (96 if idx == 0 else 76)) / 2 - 12), num, font=nf,
                fill=BG if col == CREAM else WHITE)
@@ -495,7 +495,7 @@ def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]]
         # sopra il gradino: i punti, e sopra ancora i nomi (più di uno = pari merito)
         pts = people[0][1]
         pf = _font(26, True)
-        pl = f"{pts} punt{'o' if pts == 1 else 'i'}" + (" · pari merito" if len(people) > 1 else "")
+        pl = f"{pts} punt{'o' if pts == 1 else 'i'}"
         y = top - 42
         d.text((x0 + (bw - d.textlength(pl, font=pf)) / 2, y), pl, font=pf, fill=col if col != BLUE else (120, 150, 255))
         shown = people[:4]
@@ -505,7 +505,7 @@ def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]]
             extra = len(people) - 3
         size = 44 if len(shown) == 1 else 34 if len(shown) == 2 else 28
         maxw = bw + 20
-        lines = [n for n, _ in shown] + ([f"+{extra} a pari merito"] if extra else [])
+        lines = [n for n, _ in shown] + ([f"+{extra} altri"] if extra else [])
         fonts = [_shrink(d, n, size, maxw, min_size=20) for n in lines]
         fonts = [min(fonts, key=lambda f: f.size)] * len(lines)  # stessa grandezza per tutti
         lh = fonts[0].size + 10
