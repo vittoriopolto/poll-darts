@@ -21,8 +21,8 @@ from telegram.warnings import PTBUserWarning
 
 from . import bracket, images, livescore, ocr
 from .config import Config
-from .db import DB, Event, Match, Session
-from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start
+from .db import DB, WINNER_LABEL, WINNER_POINTS, Event, Match, Session, winner_options
+from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start, split_winner
 
 log = logging.getLogger(__name__)
 
@@ -151,7 +151,11 @@ HELP_ADMIN = (
     "Risultato: tocca il vincitore e poi i punti, oppure scrivi i punti <code>2 3</code> (giocatore 1, giocatore 2)\n"
     "/delete_event <i>id o nome</i> – elimina un evento (con o senza le sue sessioni)\n"
     "/delete_session <i>id</i> – elimina una sessione con partite e voti\n"
-    "/delete_match <i>id_sessione</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n\n"
+    "/delete_match <i>id_sessione</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n"
+    f"🏆 <i>riga</i> <code>WINNER</code> <i>nell'elenco partite</i> – sondaggio in più «chi vince l'evento» con i giocatori "
+    f"della sessione (vale {WINNER_POINTS} punti)\n"
+    "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una sessione già creata (se già lanciata: "
+    "poi /lancia_sondaggi <i>id</i> mancanti)\n\n"
     "<b>Feedback (admin)</b>\n"
     "/crea_feedback – crea un feedback: domande e risposte, una alla volta\n"
     "/risultati_feedback [<i>id</i>] – percentuali per domanda (senza id: elenco)\n"
@@ -243,12 +247,14 @@ async def new_session_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     data = ctx.user_data["new"]
     if data.get("draft") is not None:  # elenco da screenshot: il testo corregge o aggiunge partite
         return await _draft_text_input(update, ctx)
+    text, winner = split_winner(update.message.text)
     try:
-        matches = parse_matches(update.message.text)
+        matches = parse_matches(text)
     except ParseError as e:
         await reply(update, f"⚠️ {escape(str(e))}\n\nRimanda l'elenco completo.")
         return ASK_MATCHES
     ctx.user_data["new"]["matches"] = matches
+    ctx.user_data["new"]["winner"] = winner
     tz = cfg(ctx).tz
     await reply(update, f"Ok, {len(matches)} partite.\n\n3/3 – A che ora inizia la sessione?\n"
                         f"Esempi: <code>25/11/2026 15:30</code>, <code>domani 15:30</code>, <code>15:30</code>\n"
@@ -279,6 +285,10 @@ async def _session_summary(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text:
     data = ctx.user_data["new"]
     data["start"] = start.isoformat()
     lines = "\n".join(f"{i}. {escape(p1)} - {escape(p2)}" for i, (p1, p2) in enumerate(data["matches"], 1))
+    if data.get("winner"):
+        opts = winner_options(data["matches"])
+        lines += (f"\n{len(data['matches']) + 1}. <b>{escape(WINNER_LABEL)}</b> ({WINNER_POINTS} punti): "
+                  + ", ".join(escape(o) for o in opts[:10]))
     warn = ""
     if start - timedelta(minutes=c.close_minutes_before) <= datetime.now(c.tz):
         warn = "\n\n⚠️ Attenzione: l'orario di chiusura dei sondaggi è già passato."
@@ -303,7 +313,7 @@ async def new_session_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         return ConversationHandler.END
     start = datetime.fromisoformat(data["start"])
     sid = await db(ctx).create_session(data["name"], start, update.effective_user.id, data["matches"],
-                                       data.get("event_id"))
+                                       data.get("event_id"), winner_poll=bool(data.get("winner")))
     await q.edit_message_text(
         f"✅ Sessione salvata.\n\nID sessione: <b>{sid}</b>\n\n"
         f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>", parse_mode=ParseMode.HTML)
@@ -896,6 +906,8 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         caption = (f"🎯 <b>{escape(c.cover_title)}</b> – {escape(s.name)}"
                    + (f" · {escape(event.name)}" if event else "") + "\n\n"
                    f"Vota il vincitore di ogni partita qui sotto: ogni pronostico giusto vale <b>+1 punto</b>.\n"
+                   + (f"🏆 Chi vince l'evento vale <b>+{WINNER_POINTS} punti</b>.\n" if any(m.options for m in matches)
+                      else "") +
                    f"I sondaggi si chiudono alle <b>{closes.astimezone(c.tz):%H:%M}</b>.")
         try:
             await ctx.bot.send_photo(chat.id, images.cover_image(c.cover_title, s.name, lines),
@@ -914,8 +926,8 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             msg = await ctx.bot.send_poll(
                 chat.id,
-                question=f"{m.player1} - {m.player2}",
-                options=[m.player1, m.player2],
+                question=(f"{WINNER_LABEL} ({WINNER_POINTS} punti)" if m.options else f"{m.player1} - {m.player2}"),
+                options=list(m.options) if m.options else [m.player1, m.player2],
                 is_anonymous=False,           # indispensabile per sapere CHI ha votato
                 allows_multiple_answers=False,
                 read_timeout=POLL_TIMEOUT, write_timeout=POLL_TIMEOUT, connect_timeout=POLL_TIMEOUT,
@@ -1038,6 +1050,13 @@ async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: boo
 # ---------------------------------------------------------------- step 3: /risultati_sessione
 
 def _result_keyboard(m: Match, mode: str) -> InlineKeyboardMarkup:
+    if m.options:  # sondaggio "VINCE L'EVENTO": un bottone per giocatore, niente punteggio né ricerca
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(f"🏆 {o}", callback_data=f"r:{mode}:{m.id}:{i}")]
+             for i, o in enumerate(m.options, 1)]
+            + [[InlineKeyboardButton("🚫 Annullato", callback_data=f"r:{mode}:{m.id}:0"),
+                InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Sessione non conclusa",
+                                     callback_data=f"r:{mode}:{m.id}:stop")]])
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"🏆 {m.player1}", callback_data=f"r:{mode}:{m.id}:1")],
         [InlineKeyboardButton(f"🏆 {m.player2}", callback_data=f"r:{mode}:{m.id}:2")],
@@ -1062,6 +1081,10 @@ def match_line(m: Match) -> str:
     ✓ 1. <b>Menzies</b> 🏴 <b>3</b> - 2 🇦🇹 Suljovic   (giocata: vincitore e suo punteggio in grassetto)
     ○ 1. Menzies 🏴 - 🇦🇹 Suljovic                     (da giocare)
     """
+    if m.options:
+        names = [f"<b>{escape(o)}</b>" if m.winner == i else escape(o) for i, o in enumerate(m.options, 1)]
+        icon = {None: "○", 0: "🚫"}.get(m.winner, "✓")
+        return f"{icon} {m.position}. {escape(WINNER_LABEL)}: {', '.join(names)}"
     f1, n1 = _split_flag(m.player1)
     f2, n2 = _split_flag(m.player2)
     n1, n2 = escape(n1), escape(n2)
@@ -1086,6 +1109,8 @@ def match_line(m: Match) -> str:
 
 
 def _winner_text(m: Match) -> str:
+    if m.options:
+        return {None: "—", 0: "annullato"}.get(m.winner) or m.option_name(m.winner)
     name = {None: "—", 0: "non disputata", 1: m.player1, 2: m.player2}[m.winner]
     if m.winner in (1, 2) and m.score1 is not None and m.score2 is not None:
         name += f" ({m.score1}-{m.score2})"
@@ -1293,7 +1318,7 @@ async def cb_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     w = int(value)
     await d.set_winner(m.id, w)  # il vincitore vale subito; i punti si aggiungono con i tasti
     m.winner, m.score1, m.score2 = w, None, None
-    if w == 0:
+    if w == 0 or m.options:
         await _result_saved(ctx, q, m, mode)
         return
     winner_name = m.player1 if w == 1 else m.player2
@@ -1402,7 +1427,7 @@ async def cmd_search_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     if not s:
         await reply(update, "Uso: /cerca_risultati <i>id_sessione</i>\nVedi /sessioni")
         return
-    missing = [m for m in await d.get_matches(s.id) if m.winner is None]
+    missing = [m for m in await d.get_matches(s.id) if m.winner is None and not m.options]
     if not missing:
         await reply(update, f"Tutte le partite di <b>{escape(s.name)}</b> hanno già un risultato.")
         return
@@ -1475,7 +1500,7 @@ async def _offer_results(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, send, 
     now = now_utc()
     sessions = [s for s in await d.list_sessions(20, by_start=True)
                 if now - timedelta(days=4) <= s.starts_at <= now + timedelta(days=1)]
-    all_matches = [m for s in sessions for m in await d.get_matches(s.id)]
+    all_matches = [m for s in sessions for m in await d.get_matches(s.id) if not m.options]
     missing = [m for m in all_matches if m.winner is None]
     found = livescore.match_results(missing, results)
     used = {f.source for f in found.values()}
@@ -1611,7 +1636,7 @@ async def _recent_matches(ctx: ContextTypes.DEFAULT_TYPE) -> list[tuple[Match, S
     now = now_utc()
     out = []
     for s in await d.sessions_between(now - timedelta(days=2), now + timedelta(days=3)):
-        out += [(m, s) for m in await d.get_matches(s.id)]
+        out += [(m, s) for m in await d.get_matches(s.id) if not m.options]
     return out
 
 
@@ -1727,8 +1752,15 @@ async def _draft_text_input(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> i
     if await _fix_typed(update, ctx):
         return ASK_MATCHES
     data = ctx.user_data["new"]
+    text, winner = split_winner(update.message.text)
+    if winner:
+        data["winner"] = True
+        if not text.strip():
+            await reply(update, f"🏆 Ok: aggiungo anche il sondaggio <b>{escape(WINNER_LABEL)}</b> "
+                                f"con i giocatori dell'elenco.")
+            return ASK_MATCHES
     try:
-        typed = parse_matches(update.message.text)
+        typed = parse_matches(text)
     except ParseError as e:
         await reply(update, f"⚠️ {escape(str(e))}")
         return ASK_MATCHES
@@ -2339,6 +2371,28 @@ async def cmd_session_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     await reply(update, f"Sessione <b>#{s.id} {escape(s.name)}</b> → evento <b>#{ev.id} {escape(ev.name)}</b>.")
 
 
+async def cmd_add_winner(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/aggiungi_winner <id_sessione>: sondaggio "VINCE L'EVENTO" con i giocatori della sessione."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    sid = parse_session_arg(ctx)
+    s = await d.get_session(sid) if sid else None
+    if not s:
+        await reply(update, "Uso: /aggiungi_winner <i>id_sessione</i> (gli ID sono in /sessioni)")
+        return
+    m, status = await d.add_winner_poll(s.id)
+    if status == "exists":
+        await reply(update, f"La sessione #{s.id} ha già il sondaggio <b>{escape(WINNER_LABEL)}</b>.")
+        return
+    if m is None:
+        await reply(update, f"La sessione #{s.id} non ha abbastanza giocatori per il sondaggio vincitore.")
+        return
+    launch = (f"È già lanciata: nel gruppo pubblica solo questo con <code>/lancia_sondaggi {s.id} mancanti</code>"
+              if s.launched_at else f"Nel gruppo lancia: <code>/lancia_sondaggi {s.id}</code>")
+    await reply(update, f"🏆 Aggiunto a <b>{escape(s.name)}</b> ({WINNER_POINTS} punti):\n{match_line(m)}\n\n{launch}")
+
+
 async def cmd_close_polls(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """/chiudi_sondaggi <id>: chiude subito i sondaggi di una sessione e lo annuncia nel gruppo."""
     if not is_admin(update, ctx):
@@ -2804,6 +2858,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("sessione_evento", cmd_session_event))
     app.add_handler(CommandHandler("orario_sessione", cmd_session_time))
     app.add_handler(CommandHandler("chiudi_sondaggi", cmd_close_polls))
+    app.add_handler(CommandHandler("aggiungi_winner", cmd_add_winner))
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
@@ -2840,6 +2895,7 @@ BOT_COMMANDS_PRIVATE = [
     ("tabellone_imposta", "Accoppiamenti del 1° turno del tabellone"),
     ("risultati_sessione", "Inserisci i risultati: /risultati_sessione id"),
     ("risultato_partita", "Risultato di una partita: /risultato_partita id"),
+    ("aggiungi_winner", "Sondaggio vince l'evento: /aggiungi_winner id"),
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica di un evento"),
     ("ranking_sessione", "Classifica di una sessione"),

@@ -12,6 +12,23 @@ import asyncpg
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 
 
+# Sondaggio extra "chi vince l'evento" (riga WINNER nell'elenco partite) e quanti punti vale indovinarlo.
+WINNER_LABEL = "🏆 VINCE L'EVENTO"
+WINNER_POINTS = 2
+
+_MATCH_COLS = "id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, options"
+
+
+def winner_options(pairs: list[tuple[str, str]]) -> list[str]:
+    """Opzioni del sondaggio vincitore: i giocatori delle partite, in ordine e senza doppioni."""
+    out: list[str] = []
+    for p1, p2 in pairs:
+        for p in (p1, p2):
+            if p and p.casefold() not in {o.casefold() for o in out}:
+                out.append(p)
+    return out
+
+
 @dataclass
 class Match:
     id: int
@@ -24,9 +41,19 @@ class Match:
     winner: int | None
     score1: int | None = None
     score2: int | None = None
+    # Sondaggio "VINCE L'EVENTO": più opzioni (winner/choice = 1..N). None = partita normale a due.
+    options: list[str] | None = None
 
     def label(self) -> str:
+        if self.options:
+            return WINNER_LABEL
         return f"{self.player1} - {self.player2}"
+
+    def option_name(self, n: int) -> str:
+        """Nome dell'opzione n (1..N): giocatore 1/2 per le partite, opzione N per il sondaggio vincitore."""
+        if self.options:
+            return self.options[n - 1]
+        return self.player1 if n == 1 else self.player2
 
 
 @dataclass
@@ -186,7 +213,8 @@ class DB:
     # ---------- sessioni ----------
 
     async def create_session(self, name: str, starts_at: datetime, created_by: int,
-                             matches: list[tuple[str, str]], event_id: int | None = None) -> int:
+                             matches: list[tuple[str, str]], event_id: int | None = None,
+                             winner_poll: bool = False) -> int:
         async with self.pool.acquire() as con, con.transaction():
             sid = await con.fetchval(
                 "INSERT INTO sessions (name, starts_at, created_by, event_id) VALUES ($1, $2, $3, $4) RETURNING id",
@@ -196,7 +224,26 @@ class DB:
                 "INSERT INTO matches (session_id, position, player1, player2) VALUES ($1, $2, $3, $4)",
                 [(sid, i, p1, p2) for i, (p1, p2) in enumerate(matches, start=1)],
             )
+            opts = winner_options(matches)
+            if winner_poll and len(opts) >= 2:
+                await con.execute(
+                    "INSERT INTO matches (session_id, position, player1, player2, options) VALUES ($1, $2, $3, '', $4)",
+                    sid, len(matches) + 1, WINNER_LABEL, opts[:10])
         return sid
+
+    async def add_winner_poll(self, session_id: int) -> tuple[Match | None, str]:
+        """Aggiunge il sondaggio "VINCE L'EVENTO" a una sessione esistente (opzioni = i suoi giocatori)."""
+        matches = await self.get_matches(session_id)
+        if any(m.options for m in matches):
+            return None, "exists"
+        opts = winner_options([(m.player1, m.player2) for m in matches])
+        if len(opts) < 2:
+            return None, "few"
+        pos = max((m.position for m in matches), default=0) + 1
+        mid = await self.pool.fetchval(
+            "INSERT INTO matches (session_id, position, player1, player2, options) VALUES ($1, $2, $3, '', $4) "
+            "RETURNING id", session_id, pos, WINNER_LABEL, opts[:10])
+        return await self.get_match(mid), "ok"
 
     async def get_session(self, session_id: int) -> Session | None:
         row = await self.pool.fetchrow(
@@ -335,14 +382,14 @@ class DB:
         rows = await self.pool.fetch(
             "SELECT m.id, m.session_id, m.position, m.player1, m.player2, m.poll_id, m.poll_message_id, m.winner, "
             "m.score1, m.score2 FROM matches m JOIN sessions s ON s.id = m.session_id "
-            "WHERE s.event_id = $1 ORDER BY s.starts_at, m.position", event_id)
+            "WHERE s.event_id = $1 AND m.options IS NULL ORDER BY s.starts_at, m.position", event_id)
         return [Match(**dict(r)) for r in rows]
 
     async def known_player_names(self, limit: int = 3000) -> list[str]:
         """Nomi dei giocatori già usati, dal più recente (partite) e poi quelli dei tabelloni."""
         rows = await self.pool.fetch(
             "SELECT m.player1, m.player2 FROM matches m JOIN sessions s ON s.id = m.session_id "
-            "ORDER BY s.starts_at DESC, m.position LIMIT $1", limit)
+            "WHERE m.options IS NULL ORDER BY s.starts_at DESC, m.position LIMIT $1", limit)
         names = [n for r in rows for n in (r["player1"], r["player2"])]
         for r in await self.pool.fetch("SELECT draw FROM brackets ORDER BY updated_at DESC"):
             names += [p[1] for p in json.loads(r["draw"]) if isinstance(p, list) and len(p) > 1 and p[1]]
@@ -358,14 +405,12 @@ class DB:
 
     async def get_matches(self, session_id: int) -> list[Match]:
         rows = await self.pool.fetch(
-            "SELECT id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2 "
-            "FROM matches WHERE session_id = $1 ORDER BY position", session_id)
+            f"SELECT {_MATCH_COLS} FROM matches WHERE session_id = $1 ORDER BY position", session_id)
         return [Match(**dict(r)) for r in rows]
 
     async def get_match(self, match_id: int) -> Match | None:
         row = await self.pool.fetchrow(
-            "SELECT id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2 "
-            "FROM matches WHERE id = $1", match_id)
+            f"SELECT {_MATCH_COLS} FROM matches WHERE id = $1", match_id)
         return Match(**dict(row)) if row else None
 
     async def set_poll(self, match_id: int, poll_id: str, message_id: int) -> None:
@@ -419,15 +464,16 @@ class DB:
 
     async def ranking(self, *, session_id: int | None = None, chat_id: int | None = None, tag: bool = True,
                       event_id: int | None = None) -> list[RankRow]:
-        """Classifica: +1 per ogni voto uguale al vincitore.
+        """Classifica: +1 per ogni voto uguale al vincitore (+WINNER_POINTS per il sondaggio "VINCE L'EVENTO").
 
         session_id -> solo quella sessione; event_id -> le sessioni di quell'evento;
         chat_id -> tutte le sessioni lanciate in quel gruppo; nessuno -> tutte le sessioni.
         """
         rows = await self.pool.fetch(
             """SELECT u.user_id, u.username, u.first_name, u.last_name, u.tag_enabled,
-                      count(*) FILTER (WHERE m.winner IS NOT NULL AND v.choice = m.winner) AS points,
-                      count(*) FILTER (WHERE m.winner IN (1, 2)) AS answered
+                      COALESCE(sum(CASE WHEN m.options IS NULL THEN 1 ELSE $4::int END)
+                               FILTER (WHERE m.winner IS NOT NULL AND v.choice = m.winner), 0) AS points,
+                      count(*) FILTER (WHERE m.winner >= 1) AS answered
                FROM votes v
                JOIN matches m  ON m.id = v.match_id
                JOIN sessions s ON s.id = m.session_id
@@ -436,7 +482,7 @@ class DB:
                  AND ($3::int IS NULL OR s.event_id = $3)
                GROUP BY u.user_id
                ORDER BY points DESC, lower(COALESCE(u.username, u.first_name, ''))""",
-            session_id, chat_id, event_id)
+            session_id, chat_id, event_id, WINNER_POINTS)
         return [RankRow(r["user_id"], display_name(r["username"], r["first_name"], r["last_name"],
                                                    tag and r["tag_enabled"]),
                         r["points"], r["answered"]) for r in rows]
