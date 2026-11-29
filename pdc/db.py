@@ -285,6 +285,12 @@ class DB:
             "WHERE s.event_id = $1", event_id)
         return row["s"], row["m"], row["v"]
 
+    async def event_dates(self, event_id: int) -> tuple[datetime | None, datetime | None]:
+        """(inizio della prima sessione, inizio dell'ultima) dell'evento."""
+        row = await self.pool.fetchrow(
+            "SELECT min(starts_at) AS a, max(starts_at) AS b FROM sessions WHERE event_id = $1", event_id)
+        return row["a"], row["b"]
+
     async def event_session_ids(self, event_id: int) -> list[int]:
         return [r["id"] for r in await self.pool.fetch("SELECT id FROM sessions WHERE event_id = $1", event_id)]
 

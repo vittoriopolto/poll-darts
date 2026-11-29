@@ -1166,3 +1166,59 @@ async def scenario_winner():
 
 def test_winner_flow():
     asyncio.run(scenario_winner())
+
+
+async def scenario_final():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    eid = await database.create_event("Finals 2026", ADMIN)
+    d1, d2 = datetime(2026, 11, 27, 13, 0, tzinfo=TZ), datetime(2026, 11, 29, 20, 0, tzinfo=TZ)
+    s1 = await database.create_session("Giorno 1", d1, ADMIN, [("A", "B"), ("C", "D")], event_id=eid)
+    s2 = await database.create_session("Giorno 3", d2, ADMIN, [("E", "F")], event_id=eid)
+    await database.mark_launched(s1, GROUP)
+    ms = await database.get_matches(s1) + await database.get_matches(s2)
+    for i, m in enumerate(ms):
+        await database.set_poll(m.id, f"p{i}", 10 + i)
+        await database.set_winner(m.id, 1)
+    early = d1 - timedelta(days=1)
+    # 1 e 2 a pari merito con 3 punti, 3 con 2, 4 e 5 con 1, 6 con 0
+    for uid, right in ((1, 3), (2, 3), (3, 2), (4, 1), (5, 1), (6, 0)):
+        await database.upsert_user(uid, f"user{uid}", "N", None)
+        for i in range(3):
+            await database.record_vote(f"p{i}", uid, 1 if i < right else 2, early)
+
+    steps = h.podium_steps(await database.ranking(event_id=eid))
+    assert [[r.user_id for r in st] for st in steps] == [[1, 2], [3], [4, 5]]
+    assert h._event_dates_label(*(await database.event_dates(eid)), TZ) == "27/11/2026 – 29/11/2026"
+
+    # admin in privato: anteprima + bottone; poi il bottone la manda nel gruppo
+    upd, rep = make_update()
+    await h.cmd_final_ranking(upd, make_ctx(bot, cfg, database, []))
+    photo = [c for c in bot.calls if c[0] == "photo"][-1]
+    assert photo[1][0] == ADMIN
+    cap = photo[2]["caption"]
+    assert "Finals 2026" in cap and "🥇 @user1, @user2" in cap and "🥈 @user3" in cap and "🥉 @user4, @user5" in cap
+    assert bot.calls[-1][0] == "msg" and "gruppo" in bot.calls[-1][1][1]
+    upd, edits = make_cb(f"fin:{eid}")
+    await h.cb_final_ranking(upd, make_ctx(bot, cfg, database))
+    assert [c for c in bot.calls if c[0] == "photo"][-1][1][0] == GROUP and "mandata" in edits[-1]
+
+    # nel gruppo, anche non admin, per nome evento
+    n = len(bot.calls)
+    upd, rep = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_final_ranking(upd, make_ctx(bot, cfg, database, ["finals", "2026"]))
+    assert [c[0] for c in bot.calls[n:]] == ["photo"]
+    upd, edits = make_cb(f"fin:{eid}", user_id=PLAYER)
+    await h.cb_final_ranking(upd, make_ctx(bot, cfg, database))
+    assert not edits
+    await database.close()
+
+
+def test_final_ranking_flow():
+    asyncio.run(scenario_final())

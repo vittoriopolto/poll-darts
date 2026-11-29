@@ -174,6 +174,7 @@ HELP_ALL = (
     "/ranking – classifica globale (aggiungi <i>txt</i> per averla solo come testo)\n"
     "/ranking_evento [<i>id o nome</i>] – classifica di un evento (default: quello in corso o l'ultimo)\n"
     "/ranking_sessione [<i>id</i>] – classifica di una sessione (default: l'ultima)\n"
+    "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_sessione_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
     "/mio_id – mostra il tuo ID Telegram"
@@ -2290,6 +2291,109 @@ async def cmd_ranking_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     await send_ranking(ctx, update.effective_chat.id, event=ev, text_only=text_only, tag=not notag)
 
 
+# ---------------------------------------------------------------- classifica finale (podio)
+
+def podium_steps(rows: list, n: int = 3) -> list[list]:
+    """I primi n gradini del podio: ogni gradino = chi ha lo stesso punteggio (pari merito insieme).
+    Chi ha 0 punti non sale sul podio. Es. punti [14,14,14,12,11,11,9] -> [[14,14,14],[12],[11,11]]."""
+    steps: list[list] = []
+    for r in rows:
+        if r.points <= 0:
+            break
+        if steps and steps[-1][0].points == r.points:
+            steps[-1].append(r)
+        elif len(steps) < n:
+            steps.append([r])
+        else:
+            break
+    return steps
+
+
+def _event_dates_label(start: datetime | None, end: datetime | None, tz) -> str:
+    if start is None:
+        return ""
+    a, b = start.astimezone(tz), (end or start).astimezone(tz)
+    return f"{a:%d/%m/%Y}" if a.date() == b.date() else f"{a:%d/%m/%Y} – {b:%d/%m/%Y}"
+
+
+async def send_final_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, ev: Event) -> None:
+    """Immagine del podio (1° al centro, 2° a sinistra, 3° a destra) + didascalia con i nomi."""
+    c, d = cfg(ctx), db(ctx)
+    plain = await d.ranking(event_id=ev.id, tag=False)
+    tagged = {r.user_id: r.display for r in await d.ranking(event_id=ev.id, tag=True)}
+    start, end = await d.event_dates(ev.id)
+    if start is None:
+        start, end = ev.created_at, ev.ended_at
+    dates = _event_dates_label(start, end, c.tz)
+    steps = podium_steps(plain)
+    done, total = await d.results_progress(event_id=ev.id)
+    footer = f"{c.cover_title} · {len(plain)} partecipanti · risultati {done}/{total}"
+    png = await asyncio.to_thread(images.podium_image, ev.name, dates,
+                                  [[(r.display, r.points) for r in st] for st in steps], footer)
+    medals = ["🥇", "🥈", "🥉"]
+    lines = [f"🏆 <b>Classifica finale</b> · {escape(ev.name)}" + (f"\n📅 {dates}" if dates else ""), ""]
+    for i, st in enumerate(steps):
+        names = ", ".join(escape(tagged.get(r.user_id, r.display)) for r in st)
+        lines.append(f"{medals[i]} {names} – <b>{st[0].points}</b> punti")
+    if not steps:
+        lines.append("Nessun punto ancora.")
+    await ctx.bot.send_photo(chat_id, png, caption="\n".join(lines), parse_mode=ParseMode.HTML)
+
+
+async def cmd_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/classifica_finale [id o nome evento]: podio dell'evento (default: quello in corso o l'ultimo).
+    Admin in privato: anteprima + bottone per mandarla nel gruppo. Nel gruppo: pubblicata subito."""
+    d = db(ctx)
+    ref = " ".join(ctx.args or []).strip()
+    ev = await d.find_event(ref) if ref else await d.latest_event()
+    if not ev:
+        await reply(update, "Evento non trovato. Uso: /classifica_finale [<i>id o nome evento</i>]")
+        return
+    chat = update.effective_chat
+    if chat.type != ChatType.PRIVATE:
+        if is_admin(update, ctx):
+            try:
+                await update.effective_message.delete()
+            except TelegramError:
+                pass
+        await send_final_ranking(ctx, chat.id, ev)
+        return
+    await send_final_ranking(ctx, chat.id, ev)
+    if not is_admin(update, ctx):
+        return
+    if await d.last_group_chat() is None:
+        await reply(update, "Nessun gruppo conosciuto: lancia il comando direttamente nel gruppo.")
+        return
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Manda sul gruppo", callback_data=f"fin:{ev.id}"),
+                                InlineKeyboardButton("Annulla", callback_data="fin:x")]])
+    await ctx.bot.send_message(chat.id, "Mando questa classifica finale sul gruppo?", reply_markup=kb)
+
+
+async def cb_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    arg = q.data.split(":", 1)[1]
+    if arg == "x":
+        await q.answer()
+        await q.edit_message_text("Ok, annullata.")
+        return
+    ev = await db(ctx).get_event(int(arg))
+    group = await db(ctx).last_group_chat()
+    if ev is None or group is None:
+        await q.answer("Evento o gruppo non trovato", show_alert=True)
+        return
+    await q.answer("Mando…")
+    try:
+        await send_final_ranking(ctx, group, ev)
+    except TelegramError as e:
+        log.warning("classifica finale non inviata al gruppo %s: %s", group, e)
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo.")
+        return
+    await q.edit_message_text("📣 Classifica finale mandata nel gruppo.")
+
+
 # ---------------------------------------------------------------- eventi
 
 async def cmd_start_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2327,7 +2431,8 @@ async def cmd_end_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     done, total = await d.results_progress(event_id=ev.id)
     miss = f"\n⚠️ Mancano ancora {total - done} risultati: si possono inserire anche ora." if done < total else ""
     await reply(update, f"🏁 Evento <b>#{ev.id} {escape(ev.name)}</b> chiuso.\n"
-                        f"Classifica finale: <code>/ranking_evento {ev.id}</code>{miss}")
+                        f"Classifica: <code>/ranking_evento {ev.id}</code> · podio: "
+                        f"<code>/classifica_finale {ev.id}</code>{miss}")
 
 
 async def cmd_events(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2852,6 +2957,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["ranking", "ranking_txt"], cmd_ranking))
     app.add_handler(CommandHandler(["ranking_sessione", "ranking_sessione_txt"], cmd_ranking_session))
     app.add_handler(CommandHandler(["ranking_evento", "ranking_evento_txt"], cmd_ranking_event))
+    app.add_handler(CommandHandler("classifica_finale", cmd_final_ranking))
     app.add_handler(CommandHandler("start_event", cmd_start_event))
     app.add_handler(CommandHandler("end_event", cmd_end_event))
     app.add_handler(CommandHandler("eventi", cmd_events))
@@ -2869,6 +2975,7 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_fix, pattern=r"^fx:"))
     app.add_handler(CallbackQueryHandler(cb_publish, pattern=r"^pub:"))
     app.add_handler(CallbackQueryHandler(cb_ranking, pattern=r"^rk:"))
+    app.add_handler(CallbackQueryHandler(cb_final_ranking, pattern=r"^fin:"))
     app.add_handler(CallbackQueryHandler(cb_matches_to_group, pattern=r"^ptg:"))
     app.add_handler(CallbackQueryHandler(cb_delete, pattern=r"^del[xsem]"))
     app.add_handler(PollAnswerHandler(on_poll_answer))
@@ -2899,6 +3006,7 @@ BOT_COMMANDS_PRIVATE = [
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica di un evento"),
     ("ranking_sessione", "Classifica di una sessione"),
+    ("classifica_finale", "Podio finale di un evento"),
     ("crea_feedback", "Crea un feedback (domande e risposte)"),
     ("risultati_feedback", "Risultati feedback: /risultati_feedback id [n]"),
     ("impostazioni", "Tag in classifica: attivo o disattivo"),
@@ -2908,6 +3016,7 @@ BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica dell'evento in corso"),
     ("ranking_sessione", "Classifica dell'ultima sessione"),
+    ("classifica_finale", "Podio finale dell'evento"),
     ("ranking_txt", "Classifica globale in testo, senza tag"),
     ("ranking_evento_txt", "Classifica evento in testo, senza tag"),
     ("ranking_sessione_txt", "Classifica sessione in testo, senza tag"),
