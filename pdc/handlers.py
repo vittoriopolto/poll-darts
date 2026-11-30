@@ -160,7 +160,10 @@ HELP_ADMIN = (
     "/crea_feedback – crea un feedback: domande e risposte, una alla volta\n"
     "/risultati_feedback [<i>id</i>] – percentuali per domanda (senza id: elenco)\n"
     "/risultati_feedback <i>id</i> <i>n° domanda</i> – chi ha votato cosa\n"
-    "/consigli [<i>id</i>] – nel gruppo: invito con il bottone per rispondere (default: l'ultimo)\n\n"
+    "/consigli [<i>id</i>] – nel gruppo: invito con il bottone per rispondere (default: l'ultimo)\n"
+    "/suggerimenti – in privato: ✍️ Messaggio (prepara il post per il gruppo con il tasto che apre il bot, "
+    "con anteprima) oppure 📋 Risposte (suggerimenti ricevuti, raggruppati per persona). "
+    "Ogni nuovo suggerimento ti arriva subito in privato\n\n"
     "<b>Comandi admin (nel gruppo)</b>\n"
     "/lancia_sondaggi <i>id</i> – muta il gruppo, pubblica copertina e sondaggi\n"
     "/lancia_sondaggi <i>id</i> mancanti – pubblica solo i sondaggi non andati a buon fine (es. Timed out)\n"
@@ -177,6 +180,7 @@ HELP_ALL = (
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_sessione_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
+    "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
     "/mio_id – mostra il tuo ID Telegram"
 )
 
@@ -187,6 +191,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     arg = ctx.args[0] if ctx.args else ""
     if update.effective_chat.type == ChatType.PRIVATE and arg == "impostazioni":
         await cmd_settings(update, ctx)
+        return
+    if update.effective_chat.type == ChatType.PRIVATE and arg == SUGGEST_START:
+        await start_suggestion(update, ctx)
         return
     if (update.effective_chat.type == ChatType.PRIVATE and arg.startswith("rp_") and arg[3:].isdigit()
             and is_admin(update, ctx)):
@@ -1255,6 +1262,10 @@ def _await_score(ctx: ContextTypes.DEFAULT_TYPE, match_id: int, mode: str, msg) 
 async def on_score_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """In privato: '6-4' scritto dopo la domanda 'Chi ha vinto?' salva vincitore e punteggio."""
     msg = update.effective_message
+    if await _suggest_compose_text(update, ctx):
+        return
+    if await on_suggestion_text(update, ctx):
+        return
     if await _fix_typed(update, ctx):
         return
     if msg and msg.text and msg.text.count("\n") >= 3 and is_admin(update, ctx):
@@ -2706,6 +2717,175 @@ async def cmd_consigli(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await ctx.bot.send_message(chat.id, caption, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
+# ---------------------------------------------------------------- suggerimenti
+
+SUGGEST_START = "suggerimenti"  # deep link t.me/<bot>?start=suggerimenti
+SUGGEST_BUTTON = "💡 Scrivi un suggerimento"  # testo del tasto proposto di default
+
+async def start_suggestion(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Arrivo dal tasto nel gruppo (o /suggerimento): il prossimo messaggio è il suggerimento."""
+    ctx.user_data["suggest"] = True
+    await reply(update, "💡 <b>Scrivimi qui i tuoi suggerimenti</b> per migliorare il gruppo e i sondaggi.\n\n"
+                        "Manda un messaggio di testo: lo leggerà l'admin.")
+
+
+async def on_suggestion_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """In privato: salva il suggerimento e lo manda subito agli admin.
+    Vale dopo il tasto/comando; per chi non è admin anche qualsiasi testo scritto al bot."""
+    msg = update.effective_message
+    if not msg or not msg.text:
+        return False
+    if not ctx.user_data.pop("suggest", False) and is_admin(update, ctx):
+        return False
+    text = msg.text.strip()[:3500]
+    if not text:
+        return False
+    user = update.effective_user
+    await register_user(ctx, user)
+    await db(ctx).add_suggestion(user.id, text)
+    full = " ".join(p for p in (user.first_name, user.last_name) if p)
+    who = escape(f"{full} (@{user.username})" if full and user.username
+                 else (f"@{user.username}" if user.username else full or str(user.id)))
+    note = f"💡 <b>Nuovo suggerimento</b> da {who}\n\n{escape(text)}\n\n<i>Tutti: /suggerimenti</i>"
+    for admin_id in cfg(ctx).admin_ids:
+        try:
+            await ctx.bot.send_message(admin_id, note, parse_mode=ParseMode.HTML)
+        except TelegramError as e:  # l'admin non ha mai avviato il bot in privato
+            log.warning("suggerimento non inoltrato a %s: %s", admin_id, e)
+    await reply(update, "🙏 Grazie! Il tuo suggerimento è arrivato.\n\n"
+                        "Se vuoi aggiungere altro, scrivi pure un altro messaggio.")
+    return True
+
+
+def _suggestions_messages(groups: list[tuple[str, list[tuple[datetime, str]]]], tz) -> list[str]:
+    """Riepilogo in uno o più messaggi (max ~4000 caratteri), senza spezzare una persona se possibile."""
+    n = sum(len(items) for _, items in groups)
+    head = f"💡 <b>Suggerimenti ricevuti</b>: {n} da {len(groups)} " + ("persona" if len(groups) == 1 else "persone")
+    blocks = []
+    for name, items in groups:
+        lines = [f"👤 <b>{escape(name)}</b>"]
+        lines += [f"• <i>{when.astimezone(tz):%d/%m %H:%M}</i> – {escape(text)}" for when, text in items]
+        blocks.append("\n".join(lines))
+    out, cur = [], head
+    for b in blocks:
+        if len(cur) + len(b) + 2 > 4000:
+            out.append(cur)
+            cur = b[:4000]
+        else:
+            cur += "\n\n" + b
+    out.append(cur)
+    return out
+
+
+async def cmd_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/suggerimenti: l'admin in privato sceglie tra «Messaggio» (post per il gruppo con il tasto che apre
+    il bot) e «Risposte» (suggerimenti ricevuti). Chi non è admin, in privato, scrive un suggerimento."""
+    chat = update.effective_chat
+    if chat.type != ChatType.PRIVATE:
+        if is_admin(update, ctx):
+            await reply(update, "Lancia /suggerimenti in privato con il bot.")
+        return
+    if not is_admin(update, ctx):
+        await start_suggestion(update, ctx)
+        return
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("✍️ Messaggio", callback_data="sg:msg"),
+                                InlineKeyboardButton("📋 Risposte", callback_data="sg:list")]])
+    await reply(update, "💡 <b>Suggerimenti</b>\n\n✍️ <b>Messaggio</b>: prepara il post per il gruppo con il tasto "
+                        "che apre il bot\n📋 <b>Risposte</b>: i suggerimenti ricevuti", reply_markup=kb)
+
+
+async def _send_suggestions_list(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    groups = await db(ctx).list_suggestions()
+    if not groups:
+        await ctx.bot.send_message(chat_id, "💡 Nessun suggerimento ricevuto per ora.")
+        return
+    for text in _suggestions_messages(groups, cfg(ctx).tz):
+        await ctx.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML)
+
+
+def _suggest_post_kb(ctx: ContextTypes.DEFAULT_TYPE, button: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(button, url=_deep_link(ctx, SUGGEST_START))]])
+
+
+async def _suggest_preview(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    post = ctx.user_data["sg_post"]
+    post["step"] = "ready"
+    await ctx.bot.send_message(chat_id, post["text"], parse_mode=ParseMode.HTML,
+                               reply_markup=_suggest_post_kb(ctx, post["button"]))
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Manda nel gruppo", callback_data="sg:go")],
+                               [InlineKeyboardButton("✏️ Rifai", callback_data="sg:msg"),
+                                InlineKeyboardButton("❌ Annulla", callback_data="sg:no")]])
+    await ctx.bot.send_message(chat_id, "👆 Anteprima. La mando nel gruppo?", reply_markup=kb)
+
+
+async def cb_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    what = q.data.split(":")[1]
+    chat_id = q.message.chat.id
+    await q.answer()
+    if what == "list":
+        await _send_suggestions_list(ctx, chat_id)
+    elif what == "msg":
+        ctx.user_data["sg_post"] = {"step": "text"}
+        await ctx.bot.send_message(chat_id, "✍️ Scrivimi il <b>testo del messaggio</b> per il gruppo "
+                                            "(grassetto, corsivo ed emoji restano come li scrivi).",
+                                   parse_mode=ParseMode.HTML,
+                                   reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                       "❌ Annulla", callback_data="sg:no")]]))
+    elif what == "btn":
+        post = ctx.user_data.get("sg_post")
+        if not post or post.get("step") != "button":
+            return
+        post["button"] = SUGGEST_BUTTON
+        await _suggest_preview(ctx, chat_id)
+    elif what == "go":
+        post = ctx.user_data.get("sg_post")
+        if not post or post.get("step") != "ready":
+            await q.edit_message_text("Anteprima scaduta: rilancia /suggerimenti.")
+            return
+        group = await db(ctx).last_group_chat()
+        if group is None:
+            await q.edit_message_text("⚠️ Non conosco ancora il gruppo: lancia prima dei sondaggi lì.")
+            return
+        try:
+            await ctx.bot.send_message(group, post["text"], parse_mode=ParseMode.HTML,
+                                       reply_markup=_suggest_post_kb(ctx, post["button"]))
+        except TelegramError as e:
+            log.warning("messaggio suggerimenti non inviato al gruppo %s: %s", group, e)
+            await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
+            return
+        ctx.user_data.pop("sg_post", None)
+        await q.edit_message_text("📣 Mandato nel gruppo. Ogni suggerimento ti arriverà qui in privato.")
+    else:
+        ctx.user_data.pop("sg_post", None)
+        await q.edit_message_text("Ok, non lo mando.")
+
+
+async def _suggest_compose_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Admin che sta preparando il messaggio per il gruppo: testo del post e poi del tasto."""
+    post = ctx.user_data.get("sg_post")
+    msg = update.effective_message
+    if not post or post.get("step") not in ("text", "button") or not msg or not msg.text:
+        return False
+    if not is_admin(update, ctx):
+        return False
+    if post["step"] == "text":
+        post["text"] = getattr(msg, "text_html", None) or escape(msg.text)
+        post["step"] = "button"
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"Usa «{SUGGEST_BUTTON}»", callback_data="sg:btn")]])
+        await reply(update, "🔘 Ora scrivimi il <b>testo del bottone</b>, oppure tocca qui sotto.", reply_markup=kb)
+        return True
+    button = msg.text.strip()
+    if not button or len(button) > 60:
+        await reply(update, "Testo del bottone non valido (max 60 caratteri). Riprova.")
+        return True
+    post["button"] = button
+    await _suggest_preview(ctx, update.effective_chat.id)
+    return True
+
 async def _fb_send_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, user_id: int, pool_id: int,
                         after: int = 0, redo: bool = False) -> None:
     """Manda la prossima domanda: in modalità redo quella dopo la posizione `after`,
@@ -2936,6 +3116,9 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_bracket_to_group, pattern=r"^tbg:"))
     app.add_handler(CallbackQueryHandler(cb_matches_bracket, pattern=r"^ptb:"))
     app.add_handler(CommandHandler("consigli", cmd_consigli))
+    app.add_handler(CommandHandler("suggerimenti", cmd_suggestions))
+    app.add_handler(CommandHandler("suggerimento", start_suggestion, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CallbackQueryHandler(cb_suggestions, pattern=r"^sg:"))
     app.add_handler(CommandHandler("risultati_feedback", cmd_feedback_results))
     app.add_handler(CallbackQueryHandler(cb_feedback_answer, pattern=r"^fba:"))
     app.add_handler(CallbackQueryHandler(cb_feedback_redo, pattern=r"^fbr:"))
@@ -3010,6 +3193,8 @@ BOT_COMMANDS_PRIVATE = [
     ("crea_feedback", "Crea un feedback (domande e risposte)"),
     ("risultati_feedback", "Risultati feedback: /risultati_feedback id [n]"),
     ("impostazioni", "Tag in classifica: attivo o disattivo"),
+    ("suggerimento", "Scrivi un suggerimento"),
+    ("suggerimenti", "Suggerimenti ricevuti (admin)"),
     ("annulla", "Annulla la creazione in corso"),
 ]
 BOT_COMMANDS_GROUP = [

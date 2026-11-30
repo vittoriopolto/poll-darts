@@ -118,7 +118,7 @@ def vote(poll_id, user_id, option_ids):
 async def scenario():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
 
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
@@ -691,7 +691,7 @@ async def scenario_lookup(monkeypatch):
     import asyncpg
     from pdc import livescore
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -782,7 +782,7 @@ def test_lookup_flow(monkeypatch):
 async def scenario_bracket():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -887,7 +887,7 @@ async def scenario_shots(monkeypatch):
     from pdc import ocr
     from pdc.ocr import ShotMatch
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1049,7 +1049,7 @@ async def scenario_session_time():
     """/orario_sessione: sessione creata col giorno sbagliato (chiusura domani) corretta a partite iniziate."""
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1100,7 +1100,7 @@ def test_session_time():
 async def scenario_winner():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1171,7 +1171,7 @@ def test_winner_flow():
 async def scenario_final():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1222,3 +1222,117 @@ async def scenario_final():
 
 def test_final_ranking_flow():
     asyncio.run(scenario_final())
+
+
+async def scenario_suggestions():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+
+    # /suggerimenti in privato: due scelte
+    upd, rep = make_update(text="/suggerimenti", markups=(mk := []))
+    await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
+    assert [b.callback_data for b in mk[0].inline_keyboard[0]] == ["sg:msg", "sg:list"]
+    # nel gruppo non pubblica niente
+    n = len(bot.calls)
+    upd, rep = make_update(chat_id=GROUP, chat_type="group", text="/suggerimenti")
+    await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
+    assert len(bot.calls) == n and "in privato" in rep[0]
+    # Risposte, ancora vuote
+    actx = make_ctx(bot, cfg, database)
+    upd, _ = make_cb("sg:list")
+    await h.cb_suggestions(upd, actx)
+    assert "Nessun suggerimento" in bot.calls[-1][1][1]
+
+    # Messaggio: testo, bottone, anteprima, manda nel gruppo
+    await database.upsert_user(PLAYER, "p", "P", None, chat_id=GROUP)  # il bot conosce il gruppo
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    assert "testo del messaggio" in bot.calls[-1][1][1]
+    upd, rep = make_update(text="🙏 Grazie a tutti! <ciao>")
+    await h.on_score_text(upd, actx)
+    assert "testo del bottone" in rep[0]
+    upd, rep = make_update(text="💬 Dimmi la tua")
+    await h.on_score_text(upd, actx)
+    (n1, (c1, t1), k1), (n2, (c2, t2), k2) = bot.calls[-2:]
+    assert c1 == ADMIN and t1 == "🙏 Grazie a tutti! &lt;ciao&gt;"
+    btn = k1["reply_markup"].inline_keyboard[0][0]
+    assert btn.text == "💬 Dimmi la tua" and btn.url == "https://t.me/pdc_test_bot?start=suggerimenti"
+    assert "Anteprima" in t2
+    # Rifai con il bottone di default
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    upd, rep = make_update(text="Secondo testo")
+    await h.on_score_text(upd, actx)
+    upd, _ = make_cb("sg:btn")
+    await h.cb_suggestions(upd, actx)
+    assert bot.calls[-2][2]["reply_markup"].inline_keyboard[0][0].text == h.SUGGEST_BUTTON
+    upd, edits = make_cb("sg:go")
+    await h.cb_suggestions(upd, actx)
+    name, (chat, text), kw = bot.calls[-1]
+    assert chat == GROUP and text == "Secondo testo" and "Mandato nel gruppo" in edits[0]
+    assert kw["reply_markup"].inline_keyboard[0][0].url.endswith("?start=suggerimenti")
+    assert "sg_post" not in actx.user_data
+    # Annulla
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    upd, edits = make_cb("sg:no")
+    await h.cb_suggestions(upd, actx)
+    assert "non lo mando" in edits[0] and "sg_post" not in actx.user_data
+
+    # il giocatore apre il bot dal tasto: /start suggerimenti
+    pctx = make_ctx(bot, cfg, database, ["suggerimenti"])
+    upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER)
+    await h.cmd_start(upd, pctx)
+    assert "Scrivimi qui i tuoi suggerimenti" in rep[0] and pctx.user_data["suggest"]
+    upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER, text="Più sondaggi sul <Mondiale>")
+    await h.on_score_text(upd, pctx)
+    assert "Grazie" in rep[0] and "suggest" not in pctx.user_data
+    name, (chat, text), _ = bot.calls[-1]
+    assert name == "msg" and chat == ADMIN and "Nuovo suggerimento" in text and "@u222" in text
+    assert "Più sondaggi sul &lt;Mondiale&gt;" in text
+    # un secondo messaggio (senza ripremere il tasto) vale ancora come suggerimento
+    upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER, text="E una classifica mensile")
+    await h.on_score_text(upd, pctx)
+    assert "Grazie" in rep[0]
+    # un altro utente
+    upd, rep = make_update(user_id=333, chat_id=333, text="Tutto ok!")
+    await h.on_score_text(upd, make_ctx(bot, cfg, database))
+    assert "Grazie" in rep[0]
+
+    # l'admin che scrive testo normale non manda suggerimenti...
+    actx = make_ctx(bot, cfg, database)
+    n = len(bot.calls)
+    upd, rep = make_update(text="ciao")
+    await h.on_score_text(upd, actx)
+    assert rep == [] and len(bot.calls) == n
+    # ...ma con /suggerimento sì
+    upd, rep = make_update(text="/suggerimento")
+    await h.start_suggestion(upd, actx)
+    upd, rep = make_update(text="Prova admin")
+    await h.on_score_text(upd, actx)
+    assert "Grazie" in rep[0]
+
+    # riepilogo unico, raggruppato per persona (chi ha scritto per ultimo in cima)
+    upd, _ = make_cb("sg:list")
+    await h.cb_suggestions(upd, make_ctx(bot, cfg, database))
+    name, (chat, out), _ = bot.calls[-1]
+    assert chat == ADMIN
+    assert "4 da 3 persone" in out
+    assert out.index("@u111") < out.index("@u333") < out.index("@u222")
+    assert out.index("Più sondaggi") < out.index("classifica mensile")
+    assert out.count("👤") == 3
+
+    # tanti suggerimenti: più messaggi sotto il limite di Telegram
+    msgs = h._suggestions_messages([(f"utente{i}", [(datetime.now(timezone.utc), "x" * 900)]) for i in range(10)], TZ)
+    assert len(msgs) > 1 and all(len(m) <= 4096 for m in msgs)
+    await database.pool.close()
+
+
+def test_suggestions_flow():
+    asyncio.run(scenario_suggestions())

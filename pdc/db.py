@@ -593,3 +593,25 @@ class DB:
             out.setdefault(r["option_id"], []).append(display_name(r["username"], r["first_name"], r["last_name"],
                                                                     r["tag_enabled"]))
         return out
+
+    # ------------------------------------------------------------ suggerimenti
+
+    async def add_suggestion(self, user_id: int, text: str) -> int:
+        return await self.pool.fetchval(
+            "INSERT INTO suggestions (user_id, text) VALUES ($1, $2) RETURNING id", user_id, text)
+
+    async def list_suggestions(self) -> list[tuple[str, list[tuple[datetime, str]]]]:
+        """Suggerimenti raggruppati per persona: [(nome, [(quando, testo), ...]), ...],
+        prima chi ha scritto per ultimo; dentro, in ordine di arrivo."""
+        rows = await self.pool.fetch(
+            """SELECT s.user_id, s.text, s.created_at, u.username, u.first_name, u.last_name,
+                      max(s.created_at) OVER (PARTITION BY s.user_id) AS last_at
+               FROM suggestions s JOIN users u ON u.user_id = s.user_id
+               ORDER BY last_at DESC, s.user_id, s.created_at""")
+        out: dict[int, tuple[str, list[tuple[datetime, str]]]] = {}
+        for r in rows:
+            full = " ".join(x for x in (r["first_name"], r["last_name"]) if x)
+            name = f"{full} (@{r['username']})" if full and r["username"] else display_name(
+                r["username"], r["first_name"], r["last_name"])
+            out.setdefault(r["user_id"], (name, []))[1].append((r["created_at"], r["text"]))
+        return list(out.values())
