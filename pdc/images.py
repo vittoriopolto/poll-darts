@@ -535,4 +535,65 @@ def chunks(rows: list, size: int = 30) -> list[list]:
     return out
 
 
-__all__ = ["cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "chunks"]
+
+
+def about_image() -> bytes:
+    """/quantisiamo: invito "Quanti siamo?" con le tre domande (regione, soft/steel, AVG) e freccia verso il tasto."""
+    W, H = 1080, 1080
+    img = _background(W, H)
+    _paste_logo(img, W - 150, 150, 220)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, 0, W, 10), fill=RED)
+    tx = 80
+    d.rectangle((50, 80, 60, 300), fill=RED)
+    big = _title_font(110)
+    d.text((tx, 70), "QUANTI", font=big, fill=WHITE)
+    d.text((tx, 180), "SIAMO?", font=big, fill=RED)
+    d.text((tx, 320), "Aiutaci a capire chi c'è nel gruppo", font=_font(36, True), fill=WHITE)
+    d.text((tx, 372), "3 domande veloci, in privato col bot", font=_font(28), fill=CREAM)
+
+    def pin(cx, cy, c):
+        d.ellipse((cx - 30, cy - 46, cx + 30, cy + 14), fill=c)
+        d.polygon([(cx - 26, cy - 6), (cx + 26, cy - 6), (cx, cy + 44)], fill=c)
+        d.ellipse((cx - 12, cy - 28, cx + 12, cy - 4), fill=PANEL)
+
+    def board(cx, cy, c):
+        for r, col in ((46, c), (34, WHITE), (22, c), (10, WHITE)):
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=col)
+
+    def bars(cx, cy, c):
+        for i, h in enumerate((30, 55, 80)):
+            x = cx - 45 + i * 33
+            d.rectangle((x, cy + 40 - h, x + 24, cy + 40), fill=c)
+
+    cards = [(pin, RED, "REGIONE", "da dove giochi"),
+             (board, BLUE, "SOFT / STEEL", "che freccette tiri"),
+             (bars, CREAM, "AVG", "la tua media")]
+    cw, gap, y0, y1 = 290, 25, 470, 790
+    x = (W - 3 * cw - 2 * gap) // 2
+    for icon, col, label, sub in cards:
+        d.rounded_rectangle((x, y0, x + cw, y1), radius=22, fill=PANEL, outline=col, width=4)
+        icon(x + cw // 2, y0 + 100, col)
+        lf = _shrink(d, label, 40, cw - 30)
+        d.text((x + cw / 2 - d.textlength(label, font=lf) / 2, y0 + 185), label, font=lf, fill=WHITE)
+        sf = _font(24)
+        d.text((x + cw / 2 - d.textlength(sub, font=sf) / 2, y0 + 245), sub, font=sf, fill=MUTED)
+        x += cw + gap
+
+    tag = _font(40, bold=True)
+    label = "TOCCA IL TASTO QUI SOTTO"
+    tw = d.textlength(label, font=tag)
+    bx = (W - tw - 130) / 2
+    by0, by1 = 860, 945
+    d.rounded_rectangle((bx, by0, bx + tw + 130, by1), radius=18, fill=RED)
+    d.text((bx + 30, by0 + 20), label, font=tag, fill=WHITE)
+    ax = bx + tw + 80
+    d.rectangle((ax - 8, by0 + 16, ax + 8, by0 + 44), fill=WHITE)
+    d.polygon([(ax - 24, by0 + 42), (ax + 24, by0 + 42), (ax, by0 + 70)], fill=WHITE)
+    note = "le risposte servono solo per le statistiche del gruppo"
+    nf = _font(22)
+    d.text((W / 2 - d.textlength(note, font=nf) / 2, 980), note, font=nf, fill=MUTED)
+    return _png(img)
+
+
+__all__ = ["cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "chunks"]

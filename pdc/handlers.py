@@ -165,6 +165,10 @@ HELP_ADMIN = (
     "/lancia_sondaggi <i>id</i> – muta il gruppo, pubblica copertina e sondaggi\n"
     "/lancia_sondaggi <i>id</i> mancanti – pubblica solo i sondaggi non andati a buon fine (es. Timed out)\n"
     "/muta, /smuta – muta/smuta il gruppo a mano\n\n"
+    "<b>Quanti siamo (admin)</b>\n"
+    "/quantisiamo – post «Quanti siamo?» con il tasto che apre 3 domande in privato (regione, soft/steel, AVG). "
+    "In privato mostra l'anteprima e chiede se mandarlo nel gruppo; nel gruppo lo pubblica subito\n"
+    "/stats_chisiamo – in privato: percentuali delle risposte\n\n"
     "<b>Classifiche (admin)</b>\n"
     "Ogni /ranking… lanciato da admin chiede: immagine sì/no, tag sì/no. In privato mostra "
     "l'anteprima e poi chiede se mandarla sul gruppo; nel gruppo la pubblica subito.\n\n"
@@ -197,6 +201,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             and is_admin(update, ctx)):
         ctx.args = [arg[3:]]
         await cmd_search_results(update, ctx)
+        return
+    if update.effective_chat.type == ChatType.PRIVATE and arg == ABOUT_START:
+        await start_about(update, ctx)
         return
     if update.effective_chat.type == ChatType.PRIVATE and arg.startswith("fb"):
         kind, _, rest = arg.partition("_")
@@ -2845,6 +2852,161 @@ async def send_feedback_detail(update: Update, ctx: ContextTypes.DEFAULT_TYPE, p
     await reply(update, "\n".join(out))
 
 
+# ---------------------------------------------------------------- quanti siamo (/quantisiamo, /stats_chisiamo)
+
+ABOUT_START = "chisiamo"  # deep link t.me/<bot>?start=chisiamo
+ABOUT_BUTTON = "🎯 Parlaci di te"
+REGIONS = ["Abruzzo", "Basilicata", "Calabria", "Campania", "Emilia-Romagna", "Friuli-Venezia Giulia", "Lazio",
+           "Liguria", "Lombardia", "Marche", "Molise", "Piemonte", "Puglia", "Sardegna", "Sicilia", "Toscana",
+           "Trentino-Alto Adige", "Umbria", "Valle d'Aosta", "Veneto", "Estero"]
+_REGION_SHORT = {"Friuli-Venezia Giulia": "Friuli V.G.", "Trentino-Alto Adige": "Trentino A.A.",
+                 "Emilia-Romagna": "Emilia-Rom.", "Estero": "🌍 Estero"}
+PLAY_OPTIONS = ["Soft", "Steel", "Soft + Steel", "Non gioco"]
+AVG_BANDS = ["<35", "35-45", "45-55", "55-65", "65-75", "+75"]
+# (campo nel DB, chiave callback, emoji, etichetta riepilogo, domanda, risposte, bottoni per riga)
+ABOUT_QUESTIONS = [
+    ("region", "r", "📍", "Regione", "📍 <b>Di che regione sei?</b>", REGIONS, 3),
+    ("play", "p", "🎯", "Giochi a", "🎯 <b>Giochi a:</b>", PLAY_OPTIONS, 2),
+    ("avg_band", "a", "📊", "AVG", "📊 <b>Qual è il tuo AVG?</b>", AVG_BANDS, 3),
+]
+ABOUT_CAPTION = ("🎯 <b>Quanti siamo?</b>\n\n"
+                 "Rispondi a 3 domande veloci, ci vogliono 10 secondi 👇")
+
+
+def _about_summary(ans: dict) -> str:
+    lines = ["🎯 <b>QUANTI SIAMO?</b>", ""]
+    for field, _, emoji, label, *_ in ABOUT_QUESTIONS:
+        val = ans.get(field)
+        lines.append(f"{emoji} {label}: <b>{escape(val)}</b> ✅" if val else f"{emoji} {label}: ⏳")
+    return "\n".join(lines)
+
+
+def _about_question_kb(i: int) -> InlineKeyboardMarkup:
+    _, key, _, _, _, options, per_row = ABOUT_QUESTIONS[i]
+    buttons = [InlineKeyboardButton(_REGION_SHORT.get(o, o), callback_data=f"cs:{key}:{j}")
+               for j, o in enumerate(options)]
+    return InlineKeyboardMarkup([buttons[k:k + per_row] for k in range(0, len(buttons), per_row)])
+
+
+async def start_about(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Arrivo dal tasto nel gruppo (o /chisiamo): riepilogo e prima domanda, sempre dall'inizio
+    così chi ha già risposto può cambiare le risposte."""
+    user = update.effective_user
+    await register_user(ctx, user)
+    ans = await db(ctx).get_about(user.id)
+    await reply(update, _about_summary(ans) + "\n\n" + ABOUT_QUESTIONS[0][4], reply_markup=_about_question_kb(0))
+
+
+async def cb_about_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """cs:<r|p|a>:<indice>: salva la risposta, aggiorna il riepilogo e passa alla domanda dopo."""
+    q = update.callback_query
+    _, key, idx = q.data.split(":")
+    i = next((n for n, qq in enumerate(ABOUT_QUESTIONS) if qq[1] == key), None)
+    if i is None or not idx.isdigit() or int(idx) >= len(ABOUT_QUESTIONS[i][5]):
+        await q.answer()
+        return
+    field, options = ABOUT_QUESTIONS[i][0], ABOUT_QUESTIONS[i][5]
+    user = update.effective_user
+    await register_user(ctx, user)
+    await db(ctx).set_about(user.id, field, options[int(idx)])
+    await q.answer("Salvato ✅")
+    ans = await db(ctx).get_about(user.id)
+    if i + 1 < len(ABOUT_QUESTIONS):
+        text, kb = _about_summary(ans) + "\n\n" + ABOUT_QUESTIONS[i + 1][4], _about_question_kb(i + 1)
+    else:
+        text, kb = (_about_summary(ans) + "\n\n🙏 <b>Grazie!</b> ✅ Le tue risposte sono salvate.\n"
+                    "Puoi cambiarle quando vuoi ritoccando il tasto nel gruppo (o con /chisiamo)."), None
+    try:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except TelegramError:  # messaggio troppo vecchio o identico: mandane uno nuovo
+        await ctx.bot.send_message(update.effective_chat.id, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+def _about_post_kb(ctx: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(ABOUT_BUTTON, url=_deep_link(ctx, ABOUT_START))]])
+
+
+async def _send_about_post(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int) -> None:
+    try:
+        await ctx.bot.send_photo(chat_id, images.about_image(), caption=ABOUT_CAPTION,
+                                 parse_mode=ParseMode.HTML, reply_markup=_about_post_kb(ctx))
+    except TelegramError as e:
+        log.warning("immagine quanti siamo non inviata: %s", e)
+        await ctx.bot.send_message(chat_id, ABOUT_CAPTION, parse_mode=ParseMode.HTML,
+                                   reply_markup=_about_post_kb(ctx))
+
+
+async def cmd_about_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/quantisiamo: in privato (admin) anteprima del post + 📣 Manda nel gruppo; nel gruppo lo pubblica subito.
+    Chi non è admin, in privato, risponde alle domande."""
+    chat = update.effective_chat
+    if chat.type != ChatType.PRIVATE:
+        if not is_admin(update, ctx):
+            return
+        try:
+            await update.effective_message.delete()
+        except TelegramError:
+            pass
+        await _send_about_post(ctx, chat.id)
+        return
+    if not is_admin(update, ctx):
+        await start_about(update, ctx)
+        return
+    await _send_about_post(ctx, chat.id)
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Manda nel gruppo", callback_data="qs:go"),
+                                InlineKeyboardButton("❌ Annulla", callback_data="qs:no")]])
+    await reply(update, "👆 Anteprima. La mando nel gruppo?", reply_markup=kb)
+
+
+async def cb_about_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    await q.answer()
+    if q.data != "qs:go":
+        await q.edit_message_text("Ok, non lo mando.")
+        return
+    group = await db(ctx).last_group_chat()
+    if group is None:
+        await q.edit_message_text("⚠️ Non conosco ancora il gruppo: lancia prima dei sondaggi lì.")
+        return
+    try:
+        await _send_about_post(ctx, group)
+    except TelegramError as e:
+        log.warning("post quanti siamo non inviato al gruppo %s: %s", group, e)
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
+        return
+    await q.edit_message_text("📣 Mandato nel gruppo. Le percentuali con /stats_chisiamo.")
+
+
+def _about_stats_text(total: int, stats: dict[str, list[tuple[str, int]]]) -> str:
+    out = [f"📊 <b>CHI SIAMO</b>, {total} " + ("risposta" if total == 1 else "risposte")]
+    for field, _, emoji, label, *_ in ABOUT_QUESTIONS:
+        rows = stats.get(field) or []
+        n = sum(c for _, c in rows)
+        out.append(f"\n{emoji} <b>{label}</b>")
+        if not rows:
+            out.append("–")
+        for value, c in rows:
+            out.append(f"{escape(value)} {round(c * 100 / n)}% ({c})")
+    return "\n".join(out)
+
+
+async def cmd_about_stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/stats_chisiamo (admin, in privato): percentuali delle risposte di /quantisiamo."""
+    if not is_admin(update, ctx):
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await reply(update, "Lancia /stats_chisiamo in privato con il bot.")
+        return
+    total, stats = await db(ctx).about_stats()
+    if not total:
+        await reply(update, "📊 Nessuna risposta a «Quanti siamo?» per ora. Pubblica il post con /quantisiamo.")
+        return
+    await reply(update, _about_stats_text(total, stats))
+
+
 # ---------------------------------------------------------------- registro membri
 
 async def on_group_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2978,6 +3140,11 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_final_ranking, pattern=r"^fin:"))
     app.add_handler(CallbackQueryHandler(cb_matches_to_group, pattern=r"^ptg:"))
     app.add_handler(CallbackQueryHandler(cb_delete, pattern=r"^del[xsem]"))
+    app.add_handler(CommandHandler("quantisiamo", cmd_about_post))
+    app.add_handler(CommandHandler("chisiamo", start_about, filters=filters.ChatType.PRIVATE))
+    app.add_handler(CommandHandler("stats_chisiamo", cmd_about_stats))
+    app.add_handler(CallbackQueryHandler(cb_about_answer, pattern=r"^cs:"))
+    app.add_handler(CallbackQueryHandler(cb_about_post, pattern=r"^qs:"))
     app.add_handler(PollAnswerHandler(on_poll_answer))
     app.add_handler(ChatMemberHandler(on_chat_member, ChatMemberHandler.CHAT_MEMBER))
     # gruppo separato: registra chi scrive anche quando un comando ha già gestito il messaggio
@@ -3007,6 +3174,8 @@ BOT_COMMANDS_PRIVATE = [
     ("ranking_evento", "Classifica di un evento"),
     ("ranking_sessione", "Classifica di una sessione"),
     ("classifica_finale", "Podio finale di un evento"),
+    ("quantisiamo", "Post «Quanti siamo?» per il gruppo"),
+    ("stats_chisiamo", "Percentuali di «Quanti siamo?»"),
     ("crea_feedback", "Crea un feedback (domande e risposte)"),
     ("risultati_feedback", "Risultati feedback: /risultati_feedback id [n]"),
     ("impostazioni", "Tag in classifica: attivo o disattivo"),

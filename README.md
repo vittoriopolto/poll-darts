@@ -46,6 +46,9 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | gruppo (admin) | `/consigli [ID]` | pubblica un'immagine "Dammi qualche feedback" con il bottone **Dai qualche consiglio sui sondaggi**: chi lo preme apre il bot in privato e risponde alle domande con i bottoni (default: l'ultimo feedback creato) |
 | privato (admin) | `/risultati_feedback [ID]` | per ogni domanda: % e numero di voti per risposta, con il link 🔎 *dettaglio*. Senza ID: elenco dei feedback |
 | privato (admin) | `/risultati_feedback ID N` | chi ha votato cosa alla domanda N (lo stesso del link *dettaglio*) |
+| privato o gruppo (admin) | `/quantisiamo` | post **«Quanti siamo?»** (immagine + tasto **🎯 Parlaci di te**, `?start=chisiamo`). In privato: anteprima e *📣 Manda nel gruppo* / *Annulla*; nel gruppo lo pubblica subito |
+| privato (tutti) | tasto o `/chisiamo` | 3 domande con bottoni: regione (20 regioni + Estero), gioco (Soft / Steel / Soft + Steel / Non gioco), AVG (<35, 35-45, 45-55, 55-65, 65-75, +75). Dopo ogni risposta il riepilogo si aggiorna (⏳ = mancante). Ripetendo si aggiornano le risposte |
+| privato (admin) | `/stats_chisiamo` | percentuali (e numeri) delle risposte per regione, gioco e AVG |
 | gruppo (admin) | `/muta`, `/smuta`, `/membri` | mute manuale; quanti membri il bot conosce |
 | privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
