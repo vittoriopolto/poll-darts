@@ -165,6 +165,33 @@ class DB:
         return await self.pool.fetchval(
             "SELECT count(*) FROM group_members WHERE chat_id = $1 AND status NOT IN ('left', 'kicked')", chat_id)
 
+    # ---------- quanti siamo ----------
+
+    ABOUT_FIELDS = ("region", "play", "avg_band")
+
+    async def set_about(self, user_id: int, field: str, value: str) -> None:
+        assert field in self.ABOUT_FIELDS
+        await self.pool.execute(
+            f"""INSERT INTO about_me (user_id, {field}) VALUES ($1, $2)
+                ON CONFLICT (user_id) DO UPDATE SET {field} = EXCLUDED.{field}, updated_at = now()""",
+            user_id, value)
+
+    async def get_about(self, user_id: int) -> dict[str, str | None]:
+        row = await self.pool.fetchrow("SELECT region, play, avg_band FROM about_me WHERE user_id = $1", user_id)
+        return {f: (row[f] if row else None) for f in self.ABOUT_FIELDS}
+
+    async def about_stats(self) -> tuple[int, dict[str, list[tuple[str, int]]]]:
+        """(persone con almeno una risposta, {campo: [(risposta, quanti), ...] dal più votato})."""
+        total = await self.pool.fetchval(
+            "SELECT count(*) FROM about_me WHERE region IS NOT NULL OR play IS NOT NULL OR avg_band IS NOT NULL")
+        out = {}
+        for f in self.ABOUT_FIELDS:
+            rows = await self.pool.fetch(
+                f"""SELECT {f} AS v, count(*) AS n FROM about_me WHERE {f} IS NOT NULL
+                    GROUP BY {f} ORDER BY n DESC, {f}""")
+            out[f] = [(r["v"], r["n"]) for r in rows]
+        return total, out
+
     # ---------- eventi ----------
 
     _EV = "SELECT id, name, created_by, created_at, ended_at FROM events"

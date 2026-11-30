@@ -17,6 +17,15 @@ CREATE TABLE IF NOT EXISTS group_members (
     PRIMARY KEY (chat_id, user_id)
 );
 
+-- "Quanti siamo?" (/quantisiamo): regione, soft/steel e AVG dichiarati da ogni utente, per le statistiche.
+CREATE TABLE IF NOT EXISTS about_me (
+    user_id     BIGINT PRIMARY KEY REFERENCES users(user_id),
+    region      TEXT,
+    play        TEXT,
+    avg_band    TEXT,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
 -- Un evento raggruppa più sessioni (es. "Open di Natale 2026").
 CREATE TABLE IF NOT EXISTS events (
     id          SERIAL PRIMARY KEY,
