@@ -1234,26 +1234,56 @@ async def scenario_suggestions():
     database = await DB.connect(DSN, 5)
     bot = FakeBot()
 
-    # nel gruppo l'admin pubblica foto + testo + tasto che apre il bot
-    upd, _ = make_update(chat_id=GROUP, chat_type="group", text="/suggerimenti")
+    # /suggerimenti in privato: due scelte
+    upd, rep = make_update(text="/suggerimenti", markups=(mk := []))
     await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
-    name, (chat, *_), kw = bot.calls[-1]
-    assert name == "photo" and chat == GROUP and "Grazie a tutti" in kw["caption"]
-    assert kw["reply_markup"].inline_keyboard[0][0].url == "https://t.me/pdc_test_bot?start=suggerimenti"
-    # testo personalizzato
-    upd, _ = make_update(chat_id=GROUP, chat_type="group", text="/suggerimenti Ciao <a tutti>\nriga 2")
-    await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
-    assert bot.calls[-1][2]["caption"] == "Ciao &lt;a tutti&gt;\nriga 2"
-    # chi non è admin nel gruppo: niente
+    assert [b.callback_data for b in mk[0].inline_keyboard[0]] == ["sg:msg", "sg:list"]
+    # nel gruppo non pubblica niente
     n = len(bot.calls)
-    upd, _ = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="group", text="/suggerimenti")
+    upd, rep = make_update(chat_id=GROUP, chat_type="group", text="/suggerimenti")
     await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
-    assert len(bot.calls) == n
+    assert len(bot.calls) == n and "in privato" in rep[0]
+    # Risposte, ancora vuote
+    actx = make_ctx(bot, cfg, database)
+    upd, _ = make_cb("sg:list")
+    await h.cb_suggestions(upd, actx)
+    assert "Nessun suggerimento" in bot.calls[-1][1][1]
 
-    # riepilogo vuoto
-    upd, rep = make_update(text="/suggerimenti")
-    await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
-    assert "Nessun suggerimento" in rep[0]
+    # Messaggio: testo, bottone, anteprima, manda nel gruppo
+    await database.upsert_user(PLAYER, "p", "P", None, chat_id=GROUP)  # il bot conosce il gruppo
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    assert "testo del messaggio" in bot.calls[-1][1][1]
+    upd, rep = make_update(text="🙏 Grazie a tutti! <ciao>")
+    await h.on_score_text(upd, actx)
+    assert "testo del bottone" in rep[0]
+    upd, rep = make_update(text="💬 Dimmi la tua")
+    await h.on_score_text(upd, actx)
+    (n1, (c1, t1), k1), (n2, (c2, t2), k2) = bot.calls[-2:]
+    assert c1 == ADMIN and t1 == "🙏 Grazie a tutti! &lt;ciao&gt;"
+    btn = k1["reply_markup"].inline_keyboard[0][0]
+    assert btn.text == "💬 Dimmi la tua" and btn.url == "https://t.me/pdc_test_bot?start=suggerimenti"
+    assert "Anteprima" in t2
+    # Rifai con il bottone di default
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    upd, rep = make_update(text="Secondo testo")
+    await h.on_score_text(upd, actx)
+    upd, _ = make_cb("sg:btn")
+    await h.cb_suggestions(upd, actx)
+    assert bot.calls[-2][2]["reply_markup"].inline_keyboard[0][0].text == h.SUGGEST_BUTTON
+    upd, edits = make_cb("sg:go")
+    await h.cb_suggestions(upd, actx)
+    name, (chat, text), kw = bot.calls[-1]
+    assert chat == GROUP and text == "Secondo testo" and "Mandato nel gruppo" in edits[0]
+    assert kw["reply_markup"].inline_keyboard[0][0].url.endswith("?start=suggerimenti")
+    assert "sg_post" not in actx.user_data
+    # Annulla
+    upd, _ = make_cb("sg:msg")
+    await h.cb_suggestions(upd, actx)
+    upd, edits = make_cb("sg:no")
+    await h.cb_suggestions(upd, actx)
+    assert "non lo mando" in edits[0] and "sg_post" not in actx.user_data
 
     # il giocatore apre il bot dal tasto: /start suggerimenti
     pctx = make_ctx(bot, cfg, database, ["suggerimenti"])
@@ -1289,10 +1319,10 @@ async def scenario_suggestions():
     assert "Grazie" in rep[0]
 
     # riepilogo unico, raggruppato per persona (chi ha scritto per ultimo in cima)
-    upd, rep = make_update(text="/suggerimenti")
-    await h.cmd_suggestions(upd, make_ctx(bot, cfg, database))
-    assert len(rep) == 1
-    out = rep[0]
+    upd, _ = make_cb("sg:list")
+    await h.cb_suggestions(upd, make_ctx(bot, cfg, database))
+    name, (chat, out), _ = bot.calls[-1]
+    assert chat == ADMIN
     assert "4 da 3 persone" in out
     assert out.index("@u111") < out.index("@u333") < out.index("@u222")
     assert out.index("Più sondaggi") < out.index("classifica mensile")
