@@ -44,6 +44,9 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | | | Ogni eliminazione chiede conferma con un bottone. I messaggi già pubblicati nel gruppo restano |
 | privato (admin) | `/crea_feedback` | crea un **feedback**: chiede il testo della domanda, poi le risposte una alla volta (*➕ Aggiungi risposta* / *✅ Fine domanda*), poi la domanda successiva, finché non premi *🛑 Stop feedback*. Restituisce l'**ID feedback** |
 | gruppo (admin) | `/consigli [ID]` | pubblica un'immagine "Dammi qualche feedback" con il bottone **Dai qualche consiglio sui sondaggi**: chi lo preme apre il bot in privato e risponde alle domande con i bottoni (default: l'ultimo feedback creato) |
+| gruppo (admin) | `/suggerimenti [testo]` | pubblica la foto «Grazie #PDC180» (`assets/grazie.png`) con un testo di ringraziamento e il tasto **💡 Scrivi un suggerimento**, che apre il bot in privato (`?start=suggerimenti`). Con un testo dopo il comando, usa quello come didascalia |
+| privato | `/suggerimento` | il bot chiede il suggerimento; il messaggio successivo viene salvato e mandato **subito** in privato agli admin (anche qualsiasi testo scritto al bot da chi non è admin) |
+| privato (admin) | `/suggerimenti` | tutti i suggerimenti ricevuti in un unico messaggio, raggruppati per persona |
 | privato (admin) | `/risultati_feedback [ID]` | per ogni domanda: % e numero di voti per risposta, con il link 🔎 *dettaglio*. Senza ID: elenco dei feedback |
 | privato (admin) | `/risultati_feedback ID N` | chi ha votato cosa alla domanda N (lo stesso del link *dettaglio*) |
 | gruppo (admin) | `/muta`, `/smuta`, `/membri` | mute manuale; quanti membri il bot conosce |

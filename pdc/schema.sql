@@ -117,3 +117,11 @@ CREATE TABLE IF NOT EXISTS brackets (
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS options TEXT[];
 ALTER TABLE matches DROP CONSTRAINT IF EXISTS matches_winner_check;
 ALTER TABLE votes DROP CONSTRAINT IF EXISTS votes_choice_check;
+
+-- Aggiunto dopo: suggerimenti scritti al bot in privato (tasto "Scrivi un suggerimento" nel gruppo).
+CREATE TABLE IF NOT EXISTS suggestions (
+    id          SERIAL PRIMARY KEY,
+    user_id     BIGINT NOT NULL REFERENCES users(user_id),
+    text        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
