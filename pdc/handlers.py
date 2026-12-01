@@ -21,7 +21,8 @@ from telegram.warnings import PTBUserWarning
 
 from . import bracket, images, livescore, ocr, scoring
 from .config import Config
-from .db import DB, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session, winner_options
+from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
+                 winner_options)
 from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start, split_winner
 
 log = logging.getLogger(__name__)
@@ -131,6 +132,8 @@ HELP_ADMIN = (
     "/start_event <i>nome</i> – apre un evento: le giornate create da ora finiscono lì\n"
     "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
     "/eventi – elenco eventi\n"
+    "/extra <i>id</i> – in privato: tocca una partita e aggiungi le domande extra 💯 +180, 📈 AVG + alto, "
+    "🎯 Chiusura + alta (+1 punto; 180 e chiusura con Pareggio). C'è anche il tasto dopo /crea_giornata e in /partite\n"
     "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
     "senza nome elenca le fasi\n"
     "/giornata_fase <i>id_giornata</i> <i>id_fase</i>|nessuna – sposta una giornata in un'altra fase\n"
@@ -191,7 +194,8 @@ HELP_ALL = (
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
-    "/mio_id – mostra il tuo ID Telegram"
+    "/mio_id – mostra il tuo ID Telegram\n"
+    "/ping – il bot risponde pong (utile per svegliarlo)"
 )
 
 
@@ -209,6 +213,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             and is_admin(update, ctx)):
         ctx.args = [arg[3:]]
         await cmd_match_result(update, ctx)
+        return
+    if (update.effective_chat.type == ChatType.PRIVATE and arg.startswith("ex_") and arg[3:].isdigit()
+            and is_admin(update, ctx)):
+        ctx.args = [arg[3:]]
+        await cmd_extras(update, ctx)
         return
     if (update.effective_chat.type == ChatType.PRIVATE and arg.startswith("cr_") and arg[3:].isdigit()
             and is_admin(update, ctx)):
@@ -229,6 +238,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
     text = "🎯 <b>Bot sondaggi freccette</b>\n\n" + (HELP_ADMIN if is_admin(update, ctx) else "") + HELP_ALL
     await reply(update, text)
+
+
+async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ping: risponde pong (serve anche a svegliare il bot su Render Free)."""
+    await reply(update, "🏓 pong")
 
 
 async def cmd_my_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -340,7 +354,9 @@ async def new_session_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     phase = f"Fase: <b>{escape(ph.name)}</b>\n" if ph else ""
     await q.edit_message_text(
         f"✅ Giornata salvata.\n\nID giornata: <b>{sid}</b>\n{phase}\n"
-        f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>", parse_mode=ParseMode.HTML)
+        f"Prima di lanciare puoi aggiungere le domande extra (tasto qui sotto o <code>/extra {sid}</code>).\n"
+        f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>", parse_mode=ParseMode.HTML,
+        reply_markup=InlineKeyboardMarkup([[extras_button(sid)]]))
     return ConversationHandler.END
 
 
@@ -379,10 +395,14 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         ev = (f" · evento #{s.event_id}" if s.event_id else "") + (f" · fase #{s.phase_id}" if s.phase_id else "")
         search = (f' · <a href="{_deep_link(ctx, f"cr_{s.id}")}">🔎 Cerca risultati</a>'
                   if matches and done < len(matches) else "")
+        if not s.launched_at:
+            search += f' · <a href="{_deep_link(ctx, f"ex_{s.id}")}">✏️ Domande extra</a>'
+
         lines = [f"<b>#{s.id}</b> {escape(s.name)} – {fmt_dt(s.starts_at, c.tz)}",
                  f"    {state} · risultati {done}/{len(matches)}{ev}{search}"]
         for m in matches:
-            lines.append(f'    <a href="{_deep_link(ctx, f"rp_{m.id}")}">✏️{m.id}</a> {match_line(m)}')
+            indent = "          " if m.is_extra else "    "
+            lines.append(f'{indent}<a href="{_deep_link(ctx, f"rp_{m.id}")}">✏️{m.id}</a> {match_line(m)}')
         blocks.append("\n".join(lines))
     blocks.append("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
                   "(oppure <code>/risultato_partita ID</code>). "
@@ -395,7 +415,7 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
     d = db(ctx)
     ev = await d.get_event(s.event_id) if s.event_id else None
     matches = await d.get_matches(s.id)
-    lines = "\n".join(match_line(m) for m in matches) or "Nessuna partita."
+    lines = "\n".join(("      " if m.is_extra else "") + match_line(m) for m in matches) or "Nessuna partita."
     summary = await _day_summary(ctx, s, matches) if ev and ev.rules == scoring.RULES_DAYS else ""
     return (f"🏆 {escape(ev.name) if ev else 'Nessun evento'}\n"
             f"📁 {escape(s.name)}\n"
@@ -453,7 +473,7 @@ async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             pass
         await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
         return
-    await reply(update, text)
+    await reply(update, text, reply_markup=None if s.launched_at else InlineKeyboardMarkup([[extras_button(s.id)]]))
     if await _matches_target_group(ctx, s) is None:
         await reply(update, "Nessun gruppo conosciuto: lancia <code>/partite</code> direttamente nel gruppo.")
         return
@@ -779,7 +799,7 @@ async def cmd_delete_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     if not matches:
         await reply(update, "Questa giornata non ha partite.")
         return
-    kb = [[InlineKeyboardButton(f"{m.position}. {m.label()}", callback_data=f"delm:{m.id}:ask")] for m in matches]
+    kb = [[InlineKeyboardButton(f"{_num(m)}{m.label()}", callback_data=f"delm:{m.id}:ask")] for m in matches]
     kb.append([NO_KB])
     await reply(update, f"Quale partita della giornata <b>#{sid} {escape(s.name)}</b> vuoi eliminare?",
                 reply_markup=InlineKeyboardMarkup(kb))
@@ -789,7 +809,7 @@ async def _confirm_match_delete(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m:
                                 edit=None) -> None:
     n_votes = await db(ctx).match_votes(m.id)
     poll = "\nIl suo sondaggio nel gruppo verrà chiuso." if (m.poll_message_id and not s.closed_at) else ""
-    text = (f"Eliminare la partita <b>{m.position}. {escape(m.label())}</b> (giornata #{s.id})?\n"
+    text = (f"Eliminare la partita <b>{_num(m)}{escape(m.label())}</b> (giornata #{s.id})?\n"
             f"Verranno cancellati i suoi {n_votes} voti e i punti relativi. Le partite successive vengono "
             f"rinumerate.{poll}")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Sì, elimina", callback_data=f"delm:{m.id}:yes"), NO_KB]])
@@ -949,14 +969,26 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await d.mark_launched(sid, chat.id)
 
         event = await d.get_event(s.event_id) if s.event_id else None
+        n_games = sum(not m.options for m in matches)
+        n_extra = sum(m.is_extra for m in matches)
         lines = ([event.name] if event else []) + [f"Inizio: {fmt_dt(s.starts_at, c.tz)}",
                  f"Voti aperti fino alle {closes.astimezone(c.tz):%H:%M}",
-                 f"{len(matches)} partite · chi vince?"]
+                 f"{n_games} partite · chi vince?" + (f" + {n_extra} extra" if n_extra else "")]
+        days = event is not None and event.rules == scoring.RULES_DAYS
+        if days:
+            rules_txt = (f"Vota il vincitore di ogni partita qui sotto: ogni pronostico giusto vale "
+                         f"<b>+{scoring.WIN_POINTS} punti</b>"
+                         + (f", ogni domanda extra <b>+{scoring.EXTRA_POINTS}</b>" if n_extra else "") + ".\n"
+                         f"🧙‍♂️ Sensitivo +{scoring.SENSITIVO_POINTS} se indovini chi ha votato meno del "
+                         f"{int(scoring.SENSITIVO_SHARE * 100)}% · 🎯 9 Dart +{scoring.NINE_DART_POINTS} con "
+                         f"almeno {s.nine_dart_target} risposte giuste.\n")
+        else:
+            rules_txt = "Vota il vincitore di ogni partita qui sotto: ogni pronostico giusto vale <b>+1 punto</b>.\n"
         # Niente comandi nel messaggio: nel gruppo la gente ci cliccherebbe sopra.
         caption = (f"🎯 <b>{escape(c.cover_title)}</b> – {escape(s.name)}"
                    + (f" · {escape(event.name)}" if event else "") + "\n\n"
-                   f"Vota il vincitore di ogni partita qui sotto: ogni pronostico giusto vale <b>+1 punto</b>.\n"
-                   + (f"🏆 Chi vince l'evento vale <b>+{WINNER_POINTS} punti</b>.\n" if any(m.options for m in matches)
+                   + rules_txt
+                   + (f"🏆 Chi vince l'evento vale <b>+{WINNER_POINTS} punti</b>.\n" if any(m.is_winner_poll for m in matches)
                       else "") +
                    f"I sondaggi si chiudono alle <b>{closes.astimezone(c.tz):%H:%M}</b>.")
         try:
@@ -976,7 +1008,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         try:
             msg = await ctx.bot.send_poll(
                 chat.id,
-                question=(f"{WINNER_LABEL} ({WINNER_POINTS} punti)" if m.options else f"{m.player1} - {m.player2}"),
+                question=_poll_question(m),
                 options=list(m.options) if m.options else [m.player1, m.player2],
                 is_anonymous=False,           # indispensabile per sapere CHI ha votato
                 allows_multiple_answers=False,
@@ -989,7 +1021,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             # lo stesso, e riprovare lo duplicherebbe.
             log.exception("send_poll fallito")
             timed_out = timed_out or isinstance(e, TimedOut)
-            failed.append(f"#{m.position} {m.label()}: {e}")
+            failed.append(f"{_num(m)}{m.label()}: {e}")
 
     if c.mute_mode != "chiusura" and prev_perms is not None:
         err = await unmute_group(ctx.bot, chat.id, prev_perms)
@@ -1097,9 +1129,115 @@ async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: boo
         log.exception("messaggio di chiusura fallito")
 
 
+def _poll_question(m: Match) -> str:
+    if m.is_extra:
+        q = EXTRA_KINDS[m.kind][2] if m.kind in EXTRA_KINDS else m.player1
+        return f"{EXTRA_KINDS.get(m.kind, ('❓',))[0]} {q} {m.options[0]} - {m.options[1]}"
+    if m.options:
+        return f"{WINNER_LABEL} ({WINNER_POINTS} punti)"
+    return f"{m.player1} - {m.player2}"
+
+
+# ---------------------------------------------------------------- domande extra (+180, AVG, chiusura)
+
+def _extras_list(s: Session, matches: list[Match]) -> tuple[str, InlineKeyboardMarkup]:
+    """Elenco partite con un tasto ciascuna: si tocca una partita per aggiungere/togliere le domande extra."""
+    extras: dict[int, list[str]] = {}
+    for m in matches:
+        if m.is_extra and m.parent_id:
+            extras.setdefault(m.parent_id, []).append(EXTRA_KINDS.get(m.kind, ("❓",))[0])
+    rows = [[InlineKeyboardButton(f"✏️ {m.position}. {m.player1} - {m.player2} {''.join(extras.get(m.id, []))}".strip(),
+                                  callback_data=f"ex:m:{m.id}")]
+            for m in matches if not m.options]
+    rows.append([InlineKeyboardButton("✅ Fatto", callback_data=f"ex:ok:{s.id}")])
+    n = sum(m.is_extra for m in matches)
+    text = (f"✏️ <b>Domande extra</b> · {escape(s.name)} (#{s.id})\n"
+            f"Tocca una partita per aggiungere +180, AVG + alto o Chiusura + alta "
+            f"(+{scoring.EXTRA_POINTS} punto ciascuna).\nDomande extra ora: <b>{n}</b>")
+    return text, InlineKeyboardMarkup(rows)
+
+
+def _extras_menu(m: Match, have: set[str]) -> tuple[str, InlineKeyboardMarkup]:
+    rows = [[InlineKeyboardButton(f"{'✅' if k in have else '➕'} {emoji} {short}" + (" (con pareggio)" if draw else ""),
+                                  callback_data=f"ex:t:{m.id}:{k}")]
+            for k, (emoji, short, _q, draw) in EXTRA_KINDS.items()]
+    rows.append([InlineKeyboardButton("⬅️ Elenco partite", callback_data=f"ex:l:{m.session_id}")])
+    text = (f"✏️ <b>{escape(m.player1)} - {escape(m.player2)}</b>\n"
+            f"Tocca per aggiungere (➕) o togliere (✅) una domanda extra.")
+    return text, InlineKeyboardMarkup(rows)
+
+
+def extras_button(session_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton("✏️ Domande extra (+180, AVG, chiusura)", callback_data=f"ex:l:{session_id}")
+
+
+async def cmd_extras(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/extra <id_giornata>: in privato, aggiunge/toglie le domande extra alle partite."""
+    if not _private_admin(update, ctx):
+        return
+    sid = parse_session_arg(ctx)
+    s = await db(ctx).get_session(sid) if sid else None
+    if not s:
+        await reply(update, "Uso: /extra <i>id_giornata</i> (vedi /giornate)")
+        return
+    text, kb = _extras_list(s, await db(ctx).get_matches(s.id))
+    await reply(update, text, reply_markup=kb)
+
+
+async def cb_extras(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    d = db(ctx)
+    parts = q.data.split(":")
+    action = parts[1]
+    if action in ("l", "ok"):
+        s = await d.get_session(int(parts[2]))
+        if not s:
+            await q.answer("Giornata non trovata", show_alert=True)
+            return
+        await q.answer()
+        matches = await d.get_matches(s.id)
+        if action == "ok":
+            n = sum(m.is_extra for m in matches)
+            more = (f"Sondaggi già lanciati: per quelle nuove nel gruppo <code>/lancia_sondaggi {s.id} mancanti</code>"
+                    if s.launched_at else f"Nel gruppo lancia: <code>/lancia_sondaggi {s.id}</code>")
+            await q.edit_message_text(f"✅ {escape(s.name)}: {n} domande extra.\n{more}", parse_mode=ParseMode.HTML)
+            return
+        text, kb = _extras_list(s, matches)
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+    m = await d.get_match(int(parts[2]))
+    if m is None or m.options:
+        await q.answer("Partita non trovata", show_alert=True)
+        return
+    if action == "t":
+        kind = parts[3]
+        have = {x.kind for x in await d.get_matches(m.session_id) if x.parent_id == m.id}
+        res = await d.set_extra(m.id, kind, kind not in have)
+        if res == "launched":
+            await q.answer("Sondaggio già pubblicato: non si può togliere (si può eliminare con /delete_match)",
+                           show_alert=True)
+            return
+        await q.answer({"added": "Aggiunta", "removed": "Tolta"}.get(res, ""))
+    else:
+        await q.answer()
+    have = {x.kind for x in await d.get_matches(m.session_id) if x.parent_id == m.id}
+    text, kb = _extras_menu(m, have)
+    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
 # ---------------------------------------------------------------- step 3: /risultati_giornata
 
 def _result_keyboard(m: Match, mode: str) -> InlineKeyboardMarkup:
+    if m.is_extra:  # domanda extra: i due giocatori (+ pareggio), niente punteggio né ricerca
+        return InlineKeyboardMarkup(
+            [[InlineKeyboardButton(("🤝 " if o == DRAW_LABEL else "👉 ") + o, callback_data=f"r:{mode}:{m.id}:{i}")]
+             for i, o in enumerate(m.options, 1)]
+            + [[InlineKeyboardButton("🚫 Annullata", callback_data=f"r:{mode}:{m.id}:0"),
+                InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Giornata non conclusa",
+                                     callback_data=f"r:{mode}:{m.id}:stop")]])
     if m.options:  # sondaggio "VINCE L'EVENTO": un bottone per giocatore, niente punteggio né ricerca
         return InlineKeyboardMarkup(
             [[InlineKeyboardButton(f"🏆 {o}", callback_data=f"r:{mode}:{m.id}:{i}")]
@@ -1125,12 +1263,23 @@ def _split_flag(name: str) -> tuple[str, str]:
     return "", name.strip()
 
 
+def _num(m: Match) -> str:
+    """'3. ' per partite e sondaggio vincitore; vuoto per le domande extra (non hanno un numero)."""
+    return "" if m.is_extra else f"{m.position}. "
+
+
 def match_line(m: Match) -> str:
     """Riga di una partita per /partite e /giornate (HTML).
 
     ✓ 1. <b>Menzies</b> 🏴 <b>3</b> - 2 🇦🇹 Suljovic   (giocata: vincitore e suo punteggio in grassetto)
     ○ 1. Menzies 🏴 - 🇦🇹 Suljovic                     (da giocare)
     """
+    if m.is_extra:  # senza numero, va rientrata sotto la sua partita: 💯 +180 · 💯 +180: <b>Littler</b>
+        if m.winner is None:
+            return m.extra_title()
+        if m.winner == 0:
+            return f"{m.extra_title()}: annullata"
+        return f"{m.extra_title()}: <b>{escape(m.option_name(m.winner))}</b>"
     if m.options:
         names = [f"<b>{escape(o)}</b>" if m.winner == i else escape(o) for i, o in enumerate(m.options, 1)]
         icon = {None: "○", 0: "🚫"}.get(m.winner, "✓")
@@ -1171,8 +1320,13 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
                     after_position: int) -> None:
     d = db(ctx)
     matches = await d.get_matches(session_id)
-    if mode == "a":
-        nxt = next((m for m in matches if m.position > after_position), None)
+    if mode == "a":  # la successiva nell'ordine dell'elenco (le domande extra stanno dopo la loro partita)
+        pos = [m.position for m in matches]
+        if after_position in pos:
+            i = pos.index(after_position) + 1
+            nxt = matches[i] if i < len(matches) else None
+        else:
+            nxt = next((m for m in matches if m.position > after_position), None)
     else:
         nxt = next((m for m in matches if m.winner is None), None)
     if nxt is None:
@@ -1182,20 +1336,30 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
                                                 f"/risultati_giornata {session_id}")
             return
         s = await d.get_session(session_id)
-        summary = "\n".join(f"{m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>" for m in matches)
+        summary = "\n".join(("      " if m.is_extra else f"{m.position}. ") + f"{escape(m.label())} → "
+                            f"<b>{escape(_winner_text(m))}</b>" for m in matches)
         kb = None
         if s and s.chat_id:
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Pubblica classifica nel gruppo",
                                                              callback_data=f"pub:{session_id}")]])
         await ctx.bot.send_message(
-            chat_id, f"🎯 Fatto! Tutte le {len(matches)} partite della giornata #{session_id} "
+            chat_id, f"🎯 Fatto! Tutte le {sum(not m.is_extra for m in matches)} partite della giornata #{session_id} "
                      f"hanno un risultato.\n\n{summary}", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
     cur = "" if nxt.winner is None else f"\n(attuale: {escape(_winner_text(nxt))})"
+    if nxt.is_extra:
+        ask = EXTRA_KINDS[nxt.kind][2] if nxt.kind in EXTRA_KINDS else "Risposta giusta?"
+        await ctx.bot.send_message(
+            chat_id, f"Domanda extra\n<b>{escape(nxt.label())}</b>\n\n{escape(ask)}{cur}",
+            parse_mode=ParseMode.HTML, reply_markup=_result_keyboard(nxt, mode))
+        return
     msg = await ctx.bot.send_message(
-        chat_id, f"Partita {nxt.position}/{len(matches)}\n<b>{escape(nxt.label())}</b>\n\nChi ha vinto?{cur}"
-                 f"{SCORE_HINT}", parse_mode=ParseMode.HTML, reply_markup=_result_keyboard(nxt, mode))
-    _await_score(ctx, nxt.id, mode, msg)
+        chat_id, f"Partita {nxt.position}/{sum(not m.is_extra for m in matches)}\n<b>{escape(nxt.label())}</b>\n\n"
+                 f"Chi ha vinto?{cur}"
+                 f"{'' if nxt.options else SCORE_HINT}", parse_mode=ParseMode.HTML,
+        reply_markup=_result_keyboard(nxt, mode))
+    if not nxt.options:
+        _await_score(ctx, nxt.id, mode, msg)
 
 
 async def cmd_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1233,7 +1397,7 @@ async def cmd_match_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     s = await db(ctx).get_session(m.session_id)
     cur = "" if m.winner is None else f"\n(attuale: {escape(_winner_text(m))})"
-    msg = await reply(update, f"📋 {escape(s.name) if s else ''} · partita {m.position}\n<b>{escape(m.label())}</b>\n\n"
+    msg = await reply(update, f"📋 {escape(s.name) if s else ''} · {'domanda extra' if m.is_extra else f'partita {m.position}'}\n<b>{escape(m.label())}</b>\n\n"
                               f"Chi ha vinto?{cur}{SCORE_HINT}", reply_markup=_result_keyboard(m, "s"))
     _await_score(ctx, m.id, "s", msg)
 
@@ -1256,7 +1420,7 @@ async def _result_saved(ctx: ContextTypes.DEFAULT_TYPE, q, m: Match, mode: str) 
     """Risultato completo: aggiorna il messaggio e, se serve, passa alla partita successiva."""
     if (ctx.user_data.get("score_for") or {}).get("match_id") == m.id:
         ctx.user_data.pop("score_for", None)
-    await q.edit_message_text(f"✅ {m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>",
+    await q.edit_message_text(f"✅ {_num(m)}{escape(m.label())} → <b>{escape(_winner_text(m))}</b>",
                               parse_mode=ParseMode.HTML)
     if mode != "s":
         await _ask_next(ctx, q.message.chat.id, m.session_id, mode, m.position)
@@ -1284,7 +1448,7 @@ async def cb_points(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if kind == "pw":
         wp = int(parts[4])
         await q.edit_message_text(
-            f"{m.position}. {escape(m.label())}\n🏆 <b>{escape(winner_name)}</b> {wp}\n\n"
+            f"{_num(m)}{escape(m.label())}\n🏆 <b>{escape(winner_name)}</b> {wp}\n\n"
             f"Punti di <b>{escape(loser_name)}</b>?", parse_mode=ParseMode.HTML,
             reply_markup=_points_kb(f"pl:{mode}:{mid}:{w}:{wp}", list(range(wp)), None))
         return
@@ -1332,7 +1496,7 @@ async def on_score_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     winner = 1 if s1 > s2 else 2
     await d.set_winner(m.id, winner, s1, s2)
     m.winner, m.score1, m.score2 = winner, s1, s2
-    done = f"✅ {m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>"
+    done = f"✅ {_num(m)}{escape(m.label())} → <b>{escape(_winner_text(m))}</b>"
     chat_id = update.effective_chat.id
     if pending.get("message_id"):
         try:
@@ -1377,7 +1541,7 @@ async def cb_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     winner_name = m.player1 if w == 1 else m.player2
     await q.edit_message_text(
-        f"{m.position}. {escape(m.label())}\n🏆 <b>{escape(winner_name)}</b>\n\n"
+        f"{_num(m)}{escape(m.label())}\n🏆 <b>{escape(winner_name)}</b>\n\n"
         f"Punti di <b>{escape(winner_name)}</b>?", parse_mode=ParseMode.HTML,
         reply_markup=_points_kb(f"pw:{mode}:{m.id}:{w}", list(range(1, 10)), f"pw:{mode}:{m.id}:{w}:skip"))
 
@@ -3481,6 +3645,7 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_feedback_redo, pattern=r"^fbr:"))
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
+    app.add_handler(CommandHandler("ping", cmd_ping))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
@@ -3504,6 +3669,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("eventi", cmd_events))
     app.add_handler(CommandHandler("regole_evento", cmd_event_rules))
     app.add_handler(CommandHandler("fase", cmd_phase))
+    app.add_handler(CommandHandler("extra", cmd_extras))
+    app.add_handler(CallbackQueryHandler(cb_extras, pattern=r"^ex:"))
     app.add_handler(CommandHandler("giornata_fase", cmd_session_phase))
     app.add_handler(CommandHandler(["ranking_fase", "ranking_fase_txt"], cmd_ranking_phase))
     app.add_handler(CommandHandler("nine_dart", cmd_nine_dart))
@@ -3544,6 +3711,7 @@ BOT_COMMANDS_PRIVATE = [
     ("start_event", "Apri un evento: /start_event nome"),
     ("end_event", "Chiudi l'evento in corso"),
     ("eventi", "Elenco eventi"),
+    ("extra", "Domande extra di una giornata: /extra id"),
     ("fase", "Apri una fase: /fase 1° turno (senza nome: elenco)"),
     ("giornata_fase", "Sposta giornata: /giornata_fase id id_fase"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
@@ -3571,6 +3739,7 @@ BOT_COMMANDS_PRIVATE = [
     ("suggerimento", "Scrivi un suggerimento"),
     ("suggerimenti", "Suggerimenti ricevuti (admin)"),
     ("annulla", "Annulla la creazione in corso"),
+    ("ping", "Sveglia il bot (risponde pong)"),
 ]
 BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),

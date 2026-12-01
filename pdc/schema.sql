@@ -153,3 +153,6 @@ CREATE TABLE IF NOT EXISTS phases (
 );
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS phase_id INTEGER REFERENCES phases(id) ON DELETE SET NULL;
 CREATE INDEX IF NOT EXISTS sessions_phase_idx ON sessions(phase_id);
+
+-- Aggiunto dopo: domanda extra (kind) collegata alla sua partita. Opzioni: i due giocatori (+ Pareggio).
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES matches(id) ON DELETE CASCADE;
