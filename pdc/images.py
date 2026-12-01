@@ -92,7 +92,7 @@ def _paste_logo(img: Image.Image, cx: int, cy: int, size: int) -> None:
 
 
 def cover_image(title: str, session_name: str, lines: list[str]) -> bytes:
-    """Copertina dei sondaggi. lines: righe di testo sotto il nome sessione."""
+    """Copertina dei sondaggi. lines: righe di testo sotto il nome giornata."""
     for p in CUSTOM_COVERS:
         if p.exists():
             return p.read_bytes()
@@ -125,7 +125,9 @@ def cover_image(title: str, session_name: str, lines: list[str]) -> bytes:
 
 
 def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int]], footer: str = "") -> bytes:
-    """rows: (posizione, nome, punti, partite con risultato votate)."""
+    """rows: (posizione, nome, punti, partite con risultato votate[, risposte giuste]).
+
+    La % è risposte giuste / votate (senza il 5° valore si usano i punti, come una volta)."""
     W = 1000
     head_h, row_h, foot_h = 225, 64, 70
     n = max(len(rows), 1)
@@ -146,7 +148,8 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
     name_f, pos_f, pts_f, sm_f = _font(32, True), _font(28, True), _font(36, True), _font(26)
     if not rows:
         d.text((50, head_h + 14), "Nessun voto ancora.", font=_font(30), fill=MUTED)
-    for i, (pos, name, pts, answered) in enumerate(rows):
+    for i, (pos, name, pts, answered, *rest) in enumerate(rows):
+        right = rest[0] if rest else pts
         y = head_h + i * row_h
         d.rectangle((30, y + 4, W - 30, y + row_h - 4), fill=PANEL if i % 2 == 0 else PANEL_ALT)
         col = podium.get(pos)
@@ -165,7 +168,7 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
         a = str(answered)
         aw = d.textlength(a, font=sm_f)
         d.text((W - 195 - aw / 2, y + 17), a, font=sm_f, fill=MUTED)
-        pc = f"{(pts * 200 + answered) // (2 * answered)}%" if answered else "–"
+        pc = f"{(right * 200 + answered) // (2 * answered)}%" if answered else "–"
         cw = d.textlength(pc, font=sm_f)
         d.text((W - 95 - cw / 2, y + 17), pc, font=sm_f, fill=CREAM)
     if footer:

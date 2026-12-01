@@ -19,7 +19,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, ocr
+from . import bracket, images, livescore, ocr, scoring
 from .config import Config
 from .db import DB, WINNER_LABEL, WINNER_POINTS, Event, Match, Session, winner_options
 from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start, split_winner
@@ -128,33 +128,35 @@ async def cb_settings(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 HELP_ADMIN = (
     "<b>Eventi (admin)</b>\n"
-    "/start_event <i>nome</i> – apre un evento: le sessioni create da ora finiscono lì\n"
+    "/start_event <i>nome</i> – apre un evento: le giornate create da ora finiscono lì\n"
     "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
     "/eventi – elenco eventi\n"
-    "/sessione_evento <i>id_sessione</i> <i>id_evento</i>|nessuno – sposta una sessione\n"
-    "/orario_sessione <i>id</i> <i>orario</i> – corregge l'orario di inizio (se la chiusura è già passata chiude "
+    "/regole_evento [<i>id</i>] giornate|classico – regolamento punti dell'evento (nuovi eventi: giornate)\n"
+    "/nine_dart <i>id_giornata</i> <i>N</i> – risposte giuste per il bonus 🎯 9 Dart in quella giornata (di base 9)\n"
+    "/giornata_evento <i>id_giornata</i> <i>id_evento</i>|nessuno – sposta una giornata\n"
+    "/orario_giornata <i>id</i> <i>orario</i> – corregge l'orario di inizio (se la chiusura è già passata chiude "
     "subito i sondaggi e toglie i voti arrivati dopo)\n"
-    "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della sessione e lo scrive nel gruppo\n\n"
+    "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della giornata e lo scrive nel gruppo\n\n"
     "<b>Comandi admin (in privato)</b>\n"
-    "/crea_sessione – crea una sessione (nome, partite, orario)\n"
-    "/sessioni – ultime sessioni con le partite e i loro ID\n"
+    "/crea_giornata – crea una giornata (nome, partite, orario)\n"
+    "/giornate – ultime giornate con le partite e i loro ID\n"
     "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
     "/tabellone_imposta [<i>evento</i>] – incolla gli accoppiamenti del 1° turno (tabellone dell'evento)\n"
     "/tabellone [<i>evento</i>] – immagine del tabellone con i risultati salvati\n"
-    "/risultati_sessione <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
-    "/risultati_sessione <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
-    "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /sessioni)\n"
-    "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della sessione (o tocca 🔎 in /sessioni)\n"
+    "/risultati_giornata <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
+    "/risultati_giornata <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
+    "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
+    "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della giornata (o tocca 🔎 in /giornate)\n"
     "📋 <i>incolla in chat i risultati copiati da diretta.it</i> – il bot li abbina alle partite e li salva con ✅\n"
     "📷 <i>manda uno o più screenshot di diretta.it</i> – partite finite: propone i risultati da salvare; "
-    "da giocare: dice quali sono già in una sessione e crea le altre (anche dentro /crea_sessione)\n"
+    "da giocare: dice quali sono già in una giornata e crea le altre (anche dentro /crea_giornata)\n"
     "Risultato: tocca il vincitore e poi i punti, oppure scrivi i punti <code>2 3</code> (giocatore 1, giocatore 2)\n"
-    "/delete_event <i>id o nome</i> – elimina un evento (con o senza le sue sessioni)\n"
-    "/delete_session <i>id</i> – elimina una sessione con partite e voti\n"
-    "/delete_match <i>id_sessione</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n"
+    "/delete_event <i>id o nome</i> – elimina un evento (con o senza le sue giornate)\n"
+    "/delete_session <i>id</i> – elimina una giornata con partite e voti\n"
+    "/delete_match <i>id_giornata</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n"
     f"🏆 <i>riga</i> <code>WINNER</code> <i>nell'elenco partite</i> – sondaggio in più «chi vince l'evento» con i giocatori "
-    f"della sessione (vale {WINNER_POINTS} punti)\n"
-    "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una sessione già creata (se già lanciata: "
+    f"della giornata (vale {WINNER_POINTS} punti)\n"
+    "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una giornata già creata (se già lanciata: "
     "poi /lancia_sondaggi <i>id</i> mancanti)\n\n"
     "<b>Feedback (admin)</b>\n"
     "/crea_feedback – crea un feedback: domande e risposte, una alla volta\n"
@@ -180,9 +182,9 @@ HELP_ALL = (
     "<b>Comandi per tutti</b>\n"
     "/ranking – classifica globale (aggiungi <i>txt</i> per averla solo come testo)\n"
     "/ranking_evento [<i>id o nome</i>] – classifica di un evento (default: quello in corso o l'ultimo)\n"
-    "/ranking_sessione [<i>id</i>] – classifica di una sessione (default: l'ultima)\n"
+    "/ranking_giornata [<i>id</i>] – classifica di una giornata (default: l'ultima)\n"
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
-    "/ranking_txt, /ranking_evento_txt, /ranking_sessione_txt – come sopra, solo testo e senza tag @\n"
+    "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
     "/mio_id – mostra il tuo ID Telegram"
@@ -230,14 +232,14 @@ async def cmd_my_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, f"Il tuo ID è <code>{u.id}</code>. Chat: <code>{update.effective_chat.id}</code>")
 
 
-# ---------------------------------------------------------------- step 1: /crea_sessione
+# ---------------------------------------------------------------- step 1: /crea_giornata
 
 async def new_session_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
     if not is_admin(update, ctx):
-        await reply(update, "Solo gli admin possono creare sessioni.")
+        await reply(update, "Solo gli admin possono creare giornate.")
         return ConversationHandler.END
     ctx.user_data["new"] = {}
-    await reply(update, "🆕 Nuova sessione.\n\n1/3 – Come si chiama? (es. <i>Mercoledì pomeriggio</i>)\n\n"
+    await reply(update, "🆕 Nuova giornata.\n\n1/3 – Come si chiama? (es. <i>Mercoledì pomeriggio</i>)\n\n"
                         "/annulla per uscire.")
     return ASK_NAME
 
@@ -271,7 +273,7 @@ async def new_session_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     ctx.user_data["new"]["matches"] = matches
     ctx.user_data["new"]["winner"] = winner
     tz = cfg(ctx).tz
-    await reply(update, f"Ok, {len(matches)} partite.\n\n3/3 – A che ora inizia la sessione?\n"
+    await reply(update, f"Ok, {len(matches)} partite.\n\n3/3 – A che ora inizia la giornata?\n"
                         f"Esempi: <code>25/11/2026 15:30</code>, <code>domani 15:30</code>, <code>15:30</code>\n"
                         f"(fuso orario {tz.key}; i sondaggi si chiudono {cfg(ctx).close_minutes_before} "
                         f"minuti prima)")
@@ -330,7 +332,7 @@ async def new_session_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     sid = await db(ctx).create_session(data["name"], start, update.effective_user.id, data["matches"],
                                        data.get("event_id"), winner_poll=bool(data.get("winner")))
     await q.edit_message_text(
-        f"✅ Sessione salvata.\n\nID sessione: <b>{sid}</b>\n\n"
+        f"✅ Giornata salvata.\n\nID giornata: <b>{sid}</b>\n\n"
         f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>", parse_mode=ParseMode.HTML)
     return ConversationHandler.END
 
@@ -360,7 +362,7 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     c = cfg(ctx)
     sessions = await db(ctx).list_sessions(15, by_start=True)
     if not sessions:
-        await reply(update, "Nessuna sessione. Creane una con /crea_sessione")
+        await reply(update, "Nessuna giornata. Creane una con /crea_giornata")
         return
     blocks = []
     for s in sessions:
@@ -377,7 +379,7 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         blocks.append("\n".join(lines))
     blocks.append("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
                   "(oppure <code>/risultato_partita ID</code>). "
-                  "Tocca 🔎 per cercare i risultati mancanti della sessione.")
+                  "Tocca 🔎 per cercare i risultati mancanti della giornata.")
     for text in _chunks(blocks):
         await reply(update, text)
 
@@ -387,18 +389,44 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
     ev = await d.get_event(s.event_id) if s.event_id else None
     matches = await d.get_matches(s.id)
     lines = "\n".join(match_line(m) for m in matches) or "Nessuna partita."
+    summary = await _day_summary(ctx, s, matches) if ev and ev.rules == scoring.RULES_DAYS else ""
     return (f"🏆 {escape(ev.name) if ev else 'Nessun evento'}\n"
             f"📁 {escape(s.name)}\n"
-            f"⏰ {fmt_dt(s.starts_at, cfg(ctx).tz)}\n\n{lines}")
+            f"⏰ {fmt_dt(s.starts_at, cfg(ctx).tz)}\n\n{lines}{summary}")
+
+
+async def _day_summary(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list[Match]) -> str:
+    """In fondo a /partite (regolamento a giornate): TOP 3 di Giornata e bonus, nomi senza @.
+
+    Compare appena c'è almeno un risultato; finché ne mancano è "provvisoria"."""
+    if not any(m.winner for m in matches):
+        return ""
+    rows = await db(ctx).ranking(session_id=s.id, tag=False)
+    steps = podium_steps(rows)
+    if not steps:
+        return ""
+    partial = " (provvisoria)" if any(m.winner is None for m in matches) else ""
+    out = ["", "", f"<b>TOP 3 di Giornata</b>{partial}"]
+    for medal, step in zip("🥇🥈🥉", steps):
+        out += [f"{medal} {escape(r.display)} - {r.points}pt" for r in step]
+    bonus = []
+    for r in rows:
+        n = len(r.score.sensitivo) if r.score else 0
+        if n:
+            bonus.append(f"🧙‍♂️ Sensitivo: {escape(r.display)}" + (f" ×{n}" if n > 1 else ""))
+    bonus += [f"🎯 9 Dart: {escape(r.display)}" for r in rows if r.score and r.score.nine_dart]
+    if bonus:
+        out += ["", "<b>Bonus</b>"] + bonus
+    return "\n".join(out)
 
 
 async def _matches_target_group(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> int | None:
-    """Gruppo in cui mandare l'elenco: quello della sessione, altrimenti quello dell'ultima sessione lanciata."""
+    """Gruppo in cui mandare l'elenco: quello della giornata, altrimenti quello dell'ultima giornata lanciata."""
     return s.chat_id or await db(ctx).last_group_chat()
 
 
 async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/partite <id_sessione>: evento, sessione, orario e l'elenco delle partite, in testo.
+    """/partite <id_giornata>: evento, giornata, orario e l'elenco delle partite, in testo.
 
     In privato mostra l'elenco e chiede con un bottone se mandarlo nel gruppo; nel gruppo cancella
     il comando e manda l'elenco come messaggio a sé (non come risposta)."""
@@ -408,7 +436,7 @@ async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     sid = parse_session_arg(ctx)
     s = await db(ctx).get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /partite <i>id_sessione</i> (vedi /sessioni)")
+        await reply(update, "Uso: /partite <i>id_giornata</i> (vedi /giornate)")
         return
     text = await _matches_text(ctx, s)
     if chat.type != ChatType.PRIVATE:
@@ -452,7 +480,7 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     s = await db(ctx).get_session(int(sid))
     if not s:
         await q.answer()
-        await q.edit_message_text("Sessione non trovata.")
+        await q.edit_message_text("Giornata non trovata.")
         return
     chat_id = q.message.chat.id
     with_bracket = False
@@ -551,7 +579,7 @@ DRAW_HELP = ("Incolla le partite del <b>1° turno</b> nell'ordine del tabellone 
              "<code>Nijman - Coates</code>.\n"
              "Facoltativa una prima riga <code>Titolo: Players Championship Finals</code> "
              "(altrimenti uso il nome dell'evento).\n"
-             "Servono 2, 4, 8, 16, 32 o 64 partite. I risultati li prendo dalle partite delle sessioni dell'evento, "
+             "Servono 2, 4, 8, 16, 32 o 64 partite. I risultati li prendo dalle partite delle giornate dell'evento, "
              "abbinandole per nome.")
 
 
@@ -667,7 +695,7 @@ def _private_admin(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
 
 
 async def _stop_open_polls(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list[Match]) -> int:
-    """Chiude su Telegram i sondaggi ancora aperti di una sessione che sta per essere eliminata."""
+    """Chiude su Telegram i sondaggi ancora aperti di una giornata che sta per essere eliminata."""
     if not s.chat_id or s.closed_at:
         return 0
     n = 0
@@ -690,14 +718,14 @@ async def cmd_delete_session(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     sid = parse_session_arg(ctx)
     s = await db(ctx).get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /delete_session <i>id</i> (vedi /sessioni)")
+        await reply(update, "Uso: /delete_session <i>id</i> (vedi /giornate)")
         return
     n_matches, n_votes = await db(ctx).session_stats(sid)
     extra = ""
     if s.launched_at and not s.closed_at:
         extra = "\nI sondaggi ancora aperti nel gruppo verranno chiusi."
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Sì, elimina", callback_data=f"dels:{sid}"), NO_KB]])
-    await reply(update, f"Eliminare la sessione <b>#{sid} {escape(s.name)}</b>?\n"
+    await reply(update, f"Eliminare la giornata <b>#{sid} {escape(s.name)}</b>?\n"
                         f"Verranno cancellate {n_matches} partite e {n_votes} voti, e spariranno dalle classifiche."
                         f"{extra}\nI messaggi già pubblicati nel gruppo restano.", reply_markup=kb)
 
@@ -712,41 +740,41 @@ async def cmd_delete_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         await reply(update, "Uso: /delete_event <i>id o nome</i> (vedi /eventi)")
         return
     n_s, n_m, n_v = await d.event_stats(ev.id)
-    rows = [[InlineKeyboardButton(f"🗑 Evento + {n_s} sessioni", callback_data=f"dele:{ev.id}:all")]] if n_s else []
-    rows.append([InlineKeyboardButton("🗑 Solo l'evento" + (" (le sessioni restano)" if n_s else ""),
+    rows = [[InlineKeyboardButton(f"🗑 Evento + {n_s} giornate", callback_data=f"dele:{ev.id}:all")]] if n_s else []
+    rows.append([InlineKeyboardButton("🗑 Solo l'evento" + (" (le giornate restano)" if n_s else ""),
                                       callback_data=f"dele:{ev.id}:only")])
     rows.append([NO_KB])
     await reply(update, f"Eliminare l'evento <b>#{ev.id} {escape(ev.name)}</b>?\n"
-                        f"Contiene {n_s} sessioni, {n_m} partite e {n_v} voti.\n\n"
-                        f"• <b>Evento + sessioni</b>: cancella tutto, voti compresi.\n"
-                        f"• <b>Solo l'evento</b>: le sessioni restano (senza evento) e contano ancora "
+                        f"Contiene {n_s} giornate, {n_m} partite e {n_v} voti.\n\n"
+                        f"• <b>Evento + giornate</b>: cancella tutto, voti compresi.\n"
+                        f"• <b>Solo l'evento</b>: le giornate restano (senza evento) e contano ancora "
                         f"nella classifica globale.", reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def cmd_delete_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/delete_match id_sessione [numero_partita]: senza numero mostra le partite come bottoni."""
+    """/delete_match id_giornata [numero_partita]: senza numero mostra le partite come bottoni."""
     if not _private_admin(update, ctx):
         return
     d = db(ctx)
     sid = parse_session_arg(ctx)
     s = await d.get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /delete_match <i>id_sessione</i> [<i>numero partita</i>]")
+        await reply(update, "Uso: /delete_match <i>id_giornata</i> [<i>numero partita</i>]")
         return
     matches = await d.get_matches(sid)
     if len(ctx.args) > 1 and ctx.args[1].isdigit():
         m = next((m for m in matches if m.position == int(ctx.args[1])), None)
         if not m:
-            await reply(update, f"La sessione #{sid} non ha una partita {escape(ctx.args[1])}.")
+            await reply(update, f"La giornata #{sid} non ha una partita {escape(ctx.args[1])}.")
             return
         await _confirm_match_delete(ctx, update.effective_chat.id, m, s)
         return
     if not matches:
-        await reply(update, "Questa sessione non ha partite.")
+        await reply(update, "Questa giornata non ha partite.")
         return
     kb = [[InlineKeyboardButton(f"{m.position}. {m.label()}", callback_data=f"delm:{m.id}:ask")] for m in matches]
     kb.append([NO_KB])
-    await reply(update, f"Quale partita della sessione <b>#{sid} {escape(s.name)}</b> vuoi eliminare?",
+    await reply(update, f"Quale partita della giornata <b>#{sid} {escape(s.name)}</b> vuoi eliminare?",
                 reply_markup=InlineKeyboardMarkup(kb))
 
 
@@ -754,7 +782,7 @@ async def _confirm_match_delete(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m:
                                 edit=None) -> None:
     n_votes = await db(ctx).match_votes(m.id)
     poll = "\nIl suo sondaggio nel gruppo verrà chiuso." if (m.poll_message_id and not s.closed_at) else ""
-    text = (f"Eliminare la partita <b>{m.position}. {escape(m.label())}</b> (sessione #{s.id})?\n"
+    text = (f"Eliminare la partita <b>{m.position}. {escape(m.label())}</b> (giornata #{s.id})?\n"
             f"Verranno cancellati i suoi {n_votes} voti e i punti relativi. Le partite successive vengono "
             f"rinumerate.{poll}")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Sì, elimina", callback_data=f"delm:{m.id}:yes"), NO_KB]])
@@ -779,11 +807,11 @@ async def cb_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if kind == "dels":
         s = await d.get_session(int(rest[0]))
         if not s:
-            await q.edit_message_text("Sessione non trovata (già eliminata?).")
+            await q.edit_message_text("Giornata non trovata (già eliminata?).")
             return
         stopped = await _stop_open_polls(ctx, s, await d.get_matches(s.id))
         await d.delete_session(s.id)
-        await q.edit_message_text(f"🗑 Sessione #{s.id} {s.name} eliminata."
+        await q.edit_message_text(f"🗑 Giornata #{s.id} {s.name} eliminata."
                                   + (f" Chiusi {stopped} sondaggi." if stopped else ""))
         return
 
@@ -800,7 +828,7 @@ async def cb_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                 stopped += await _stop_open_polls(ctx, s, await d.get_matches(sid))
         await d.delete_event(ev.id, with_sessions)
         await q.edit_message_text(f"🗑 Evento #{ev.id} {ev.name} eliminato"
-                                  + (" con tutte le sue sessioni." if with_sessions else "; le sessioni restano.")
+                                  + (" con tutte le sue giornate." if with_sessions else "; le giornate restano.")
                                   + (f" Chiusi {stopped} sondaggi." if stopped else ""))
         return
 
@@ -815,7 +843,7 @@ async def cb_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await _stop_open_polls(ctx, s, [m])
         await d.delete_match(m.id)
-        await q.edit_message_text(f"🗑 Partita {m.label()} eliminata dalla sessione #{s.id}.")
+        await q.edit_message_text(f"🗑 Partita {m.label()} eliminata dalla giornata #{s.id}.")
 
 
 # ---------------------------------------------------------------- mute / smute
@@ -874,30 +902,30 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     sid = parse_session_arg(ctx)
     s = await d.get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /lancia_sondaggi <i>id_sessione</i>")
+        await reply(update, "Uso: /lancia_sondaggi <i>id_giornata</i>")
         return
     mode = ctx.args[1].lower() if len(ctx.args) > 1 else ""
     force, missing_only = mode == "forza", mode == "mancanti"
     if missing_only and not s.launched_at:
-        await reply(update, f"La sessione #{sid} non è ancora stata lanciata: "
+        await reply(update, f"La giornata #{sid} non è ancora stata lanciata: "
                             f"usa <code>/lancia_sondaggi {sid}</code>")
         return
     if s.launched_at and not (force or missing_only):
-        await reply(update, f"La sessione #{sid} è già stata lanciata.\n"
+        await reply(update, f"La giornata #{sid} è già stata lanciata.\n"
                             f"Solo i sondaggi non pubblicati: <code>/lancia_sondaggi {sid} mancanti</code>\n"
                             f"Tutto da capo: <code>/lancia_sondaggi {sid} forza</code>")
         return
     closes = close_time(s, c)
     seconds_left = (closes - now_utc()).total_seconds()
     if seconds_left < 15:
-        await reply(update, f"I sondaggi di questa sessione si sarebbero dovuti chiudere alle "
+        await reply(update, f"I sondaggi di questa giornata si sarebbero dovuti chiudere alle "
                             f"{fmt_dt(closes, c.tz)}: troppo tardi per lanciarli.")
         return
     matches = await d.get_matches(sid)
     if missing_only:
         matches = [m for m in matches if not m.poll_id]
         if not matches:
-            await reply(update, f"Sessione #{sid}: tutti i sondaggi risultano già pubblicati. ✅")
+            await reply(update, f"Giornata #{sid}: tutti i sondaggi risultano già pubblicati. ✅")
             return
 
     # Il comando stesso sparisce (serve il permesso di cancellare, altrimenti pazienza).
@@ -963,7 +991,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
     # Report privato all'admin che ha lanciato
     what = "sondaggi mancanti" if missing_only else "sondaggi"
-    report = [f"✅ Sessione #{sid}: {len(matches) - len(failed)}/{len(matches)} {what} pubblicati.",
+    report = [f"✅ Giornata #{sid}: {len(matches) - len(failed)}/{len(matches)} {what} pubblicati.",
               f"Chiusura automatica alle {fmt_dt(closes, c.tz)}."]
     if mute_err:
         report.append(f"⚠️ Mute: {mute_err}\n(Il bot deve essere admin con il permesso 'Limitare utenti'.)")
@@ -1026,7 +1054,7 @@ async def keep_awake(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Job ricorrente: chiude i sondaggi delle sessioni il cui orario di chiusura è passato.
+    """Job ricorrente: chiude i sondaggi delle giornate il cui orario di chiusura è passato.
 
     È tutto nel database (orario di inizio, closed_at): dopo un riavvio o un risveglio recupera da solo le
     chiusure saltate."""
@@ -1035,7 +1063,7 @@ async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: bool = False) -> None:
-    """Ferma i sondaggi di una sessione, la segna chiusa e lo annuncia nel gruppo."""
+    """Ferma i sondaggi di una giornata, la segna chiusa e lo annuncia nel gruppo."""
     c, d = cfg(ctx), db(ctx)
     for m in await d.get_matches(s.id):
         if m.poll_message_id:
@@ -1062,7 +1090,7 @@ async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: boo
         log.exception("messaggio di chiusura fallito")
 
 
-# ---------------------------------------------------------------- step 3: /risultati_sessione
+# ---------------------------------------------------------------- step 3: /risultati_giornata
 
 def _result_keyboard(m: Match, mode: str) -> InlineKeyboardMarkup:
     if m.options:  # sondaggio "VINCE L'EVENTO": un bottone per giocatore, niente punteggio né ricerca
@@ -1070,13 +1098,13 @@ def _result_keyboard(m: Match, mode: str) -> InlineKeyboardMarkup:
             [[InlineKeyboardButton(f"🏆 {o}", callback_data=f"r:{mode}:{m.id}:{i}")]
              for i, o in enumerate(m.options, 1)]
             + [[InlineKeyboardButton("🚫 Annullato", callback_data=f"r:{mode}:{m.id}:0"),
-                InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Sessione non conclusa",
+                InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Giornata non conclusa",
                                      callback_data=f"r:{mode}:{m.id}:stop")]])
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(f"🏆 {m.player1}", callback_data=f"r:{mode}:{m.id}:1")],
         [InlineKeyboardButton(f"🏆 {m.player2}", callback_data=f"r:{mode}:{m.id}:2")],
         [InlineKeyboardButton("🚫 Non disputata", callback_data=f"r:{mode}:{m.id}:0"),
-         InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Sessione non conclusa",
+         InlineKeyboardButton("❌ Annulla" if mode == "s" else "⏸ Giornata non conclusa",
                               callback_data=f"r:{mode}:{m.id}:stop")],
         [InlineKeyboardButton("🔎 Cerca risultato", callback_data=f"lr:{mode}:{m.id}")],
     ])
@@ -1091,7 +1119,7 @@ def _split_flag(name: str) -> tuple[str, str]:
 
 
 def match_line(m: Match) -> str:
-    """Riga di una partita per /partite e /sessioni (HTML).
+    """Riga di una partita per /partite e /giornate (HTML).
 
     ✓ 1. <b>Menzies</b> 🏴 <b>3</b> - 2 🇦🇹 Suljovic   (giocata: vincitore e suo punteggio in grassetto)
     ○ 1. Menzies 🏴 - 🇦🇹 Suljovic                     (da giocare)
@@ -1144,7 +1172,7 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
         missing = [m for m in matches if m.winner is None]
         if missing:
             await ctx.bot.send_message(chat_id, f"Mancano ancora {len(missing)} risultati: "
-                                                f"/risultati_sessione {session_id}")
+                                                f"/risultati_giornata {session_id}")
             return
         s = await d.get_session(session_id)
         summary = "\n".join(f"{m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>" for m in matches)
@@ -1153,7 +1181,7 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Pubblica classifica nel gruppo",
                                                              callback_data=f"pub:{session_id}")]])
         await ctx.bot.send_message(
-            chat_id, f"🎯 Fatto! Tutte le {len(matches)} partite della sessione #{session_id} "
+            chat_id, f"🎯 Fatto! Tutte le {len(matches)} partite della giornata #{session_id} "
                      f"hanno un risultato.\n\n{summary}", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
     cur = "" if nxt.winner is None else f"\n(attuale: {escape(_winner_text(nxt))})"
@@ -1172,14 +1200,14 @@ async def cmd_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     sid = parse_session_arg(ctx)
     s = await db(ctx).get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /risultati_sessione <i>id</i> [tutte]\nVedi /sessioni")
+        await reply(update, "Uso: /risultati_giornata <i>id</i> [tutte]\nVedi /giornate")
         return
     mode = "a" if len(ctx.args) > 1 and ctx.args[1].lower() in ("tutte", "tutti", "all") else "m"
     matches = await db(ctx).get_matches(sid)
     done = sum(m.winner is not None for m in matches)
     note = ""
     if close_time(s, cfg(ctx)) > now_utc():
-        note = "\n⚠️ I sondaggi di questa sessione sono ancora aperti."
+        note = "\n⚠️ I sondaggi di questa giornata sono ancora aperti."
     await reply(update, f"📋 <b>{escape(s.name)}</b> – risultati inseriti {done}/{len(matches)}.{note}")
     await _ask_next(ctx, update.effective_chat.id, sid, mode, 0)
 
@@ -1194,7 +1222,7 @@ async def cmd_match_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     mid = parse_session_arg(ctx)
     m = await db(ctx).get_match(mid) if mid else None
     if not m:
-        await reply(update, "Uso: /risultato_partita <i>id_partita</i> (gli ID sono in /sessioni)")
+        await reply(update, "Uso: /risultato_partita <i>id_partita</i> (gli ID sono in /giornate)")
         return
     s = await db(ctx).get_session(m.session_id)
     cur = "" if m.winner is None else f"\n(attuale: {escape(_winner_text(m))})"
@@ -1331,7 +1359,7 @@ async def cb_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if value == "stop":
         await q.answer("Ok, mi fermo qui")
         await q.edit_message_text(
-            f"⏸ Sessione non conclusa: riprendi quando vuoi con /risultati_sessione {m.session_id}")
+            f"⏸ Giornata non conclusa: riprendi quando vuoi con /risultati_giornata {m.session_id}")
         return
     await q.answer()
     w = int(value)
@@ -1355,7 +1383,7 @@ async def cb_publish(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     sid = int(q.data.split(":")[1])
     s = await db(ctx).get_session(sid)
     if not s or not s.chat_id:
-        await q.answer("Sessione mai lanciata in un gruppo", show_alert=True)
+        await q.answer("Giornata mai lanciata in un gruppo", show_alert=True)
         return
     await q.answer()
     await q.edit_message_reply_markup(None)
@@ -1368,7 +1396,7 @@ LOOKUP_FAIL = "TheSportsDB non risponde, riprova tra poco o inserisci il risulta
 
 
 def _lookup_days(s: Session, c: Config) -> list:
-    """Giorni in cui cercare: quello della sessione (UTC e ora locale, se diversi)."""
+    """Giorni in cui cercare: quello della giornata (UTC e ora locale, se diversi)."""
     return list(dict.fromkeys([s.starts_at.astimezone(timezone.utc).date(), s.starts_at.astimezone(c.tz).date()]))
 
 
@@ -1434,7 +1462,7 @@ async def cb_lookup_match_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
 
 
 async def cmd_search_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/cerca_risultati <id_sessione>: cerca i risultati mancanti e li propone tutti insieme."""
+    """/cerca_risultati <id_giornata>: cerca i risultati mancanti e li propone tutti insieme."""
     if not is_admin(update, ctx):
         return
     if update.effective_chat.type != ChatType.PRIVATE:
@@ -1444,7 +1472,7 @@ async def cmd_search_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     d = db(ctx)
     s = await d.get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /cerca_risultati <i>id_sessione</i>\nVedi /sessioni")
+        await reply(update, "Uso: /cerca_risultati <i>id_giornata</i>\nVedi /giornate")
         return
     missing = [m for m in await d.get_matches(s.id) if m.winner is None and not m.options]
     if not missing:
@@ -1460,7 +1488,7 @@ async def cmd_search_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     head = f"🔎 <b>{escape(s.name)}</b> – trovati {len(found)}/{len(missing)} risultati mancanti\n\n"
     if not found:
         await reply(update, head + "\n".join(lines) + "\n\nForse non sono ancora finite: riprova più tardi "
-                    f"o inseriscili a mano con /risultati_sessione {s.id}\n\n{PASTE_HINT}")
+                    f"o inseriscili a mano con /risultati_giornata {s.id}\n\n{PASTE_HINT}")
         return
     ctx.user_data.setdefault("lookup", {})[s.id] = {m_id: [f.winner, f.score1, f.score2] for m_id, f in found.items()}
     await reply(update, head + "\n".join(lines) + "\n\nSalvo quelli trovati?", reply_markup=InlineKeyboardMarkup([[
@@ -1503,7 +1531,7 @@ PASTE_HINT = ("📋 Oppure copia i risultati da diretta.it (sezione Risultati de
 
 async def on_pasted_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     """Testo incollato in privato dall'admin: se contiene risultati, li abbina alle partite senza risultato
-    delle sessioni recenti e propone ✅ Salva. Ritorna False se il testo non sembra un elenco di risultati."""
+    delle giornate recenti e propone ✅ Salva. Ritorna False se il testo non sembra un elenco di risultati."""
     results, skipped = livescore.parse_diretta(update.effective_message.text)
     if not results:
         return False
@@ -1513,7 +1541,7 @@ async def on_pasted_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> b
 
 async def _offer_results(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, send, results, skipped: int,
                          icon: str = "📋") -> None:
-    """Abbina i risultati letti alle partite delle sessioni recenti: propone ✅ Salva per quelle senza
+    """Abbina i risultati letti alle partite delle giornate recenti: propone ✅ Salva per quelle senza
     risultato, dice quali erano già inseriti e segnala quelli salvati diversamente."""
     d = db(ctx)
     now = now_utc()
@@ -1556,11 +1584,11 @@ async def _offer_results(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, send, 
                                f"<code>/risultato_partita {m.id}</code>")
     lines = []
     for a_, sa, sb, b_, line in results:
-        lines.append(by_source.get(line) or f"{escape(a_)} {sa} - {sb} {escape(b_)} ⚪ non è nelle sessioni")
+        lines.append(by_source.get(line) or f"{escape(a_)} {sa} - {sb} {escape(b_)} ⚪ non è nelle giornate")
     head = f"{icon} Letti {len(results)} risultati:\n\n" + "\n".join(lines) + note
     if not found:
         if not same and not diff:
-            head += "\n\nNessuno corrisponde a una partita delle sessioni di questi giorni: controlla con /sessioni."
+            head += "\n\nNessuno corrisponde a una partita delle giornate di questi giorni: controlla con /giornate."
         elif not diff and len(same) == len(results):
             head += "\n\n✅ Sono già tutti inseriti."
         await send(head)
@@ -1598,8 +1626,8 @@ async def cb_paste_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         if left == 0:
             await _ask_next(ctx, q.message.chat.id, sid, "m", 0)  # tutte fatte: propone di pubblicare
         else:
-            await ctx.bot.send_message(q.message.chat.id, f"Sessione #{sid}: mancano ancora {left} risultati "
-                                                          f"(/risultati_sessione {sid}).")
+            await ctx.bot.send_message(q.message.chat.id, f"Giornata #{sid}: mancano ancora {left} risultati "
+                                                          f"(/risultati_giornata {sid}).")
 
 
 # ---------------------------------------------------------------- screenshot di diretta.it (OCR)
@@ -1650,7 +1678,7 @@ async def _known_names(ctx: ContextTypes.DEFAULT_TYPE) -> list[str]:
 
 
 async def _recent_matches(ctx: ContextTypes.DEFAULT_TYPE) -> list[tuple[Match, Session]]:
-    """Partite delle sessioni da 2 giorni fa a fra 3 giorni: servono per dire "già presente"."""
+    """Partite delle giornate da 2 giorni fa a fra 3 giorni: servono per dire "già presente"."""
     d = db(ctx)
     now = now_utc()
     out = []
@@ -1666,7 +1694,7 @@ def _resolve_pair(p1: str, p2: str, known: list[str], time_: str | None = None) 
 
 
 def _present(item: dict, existing: list[tuple[Match, Session]]) -> Session | None:
-    """Sessione che ha già questa partita (provando anche i nomi suggeriti per quelli incerti)."""
+    """Giornata che ha già questa partita (provando anche i nomi suggeriti per quelli incerti)."""
     def names(k: str) -> list[str]:
         out = [item[f"p{k}"]]
         if item.get(f"st{k}") == "unsure" and item.get(f"h{k}"):
@@ -1703,7 +1731,7 @@ def _draft_message(data: dict) -> tuple[str, InlineKeyboardMarkup]:
     present = data.get("present") or []
     extra = ""
     if present:
-        extra = (f"\n\n📌 Già nelle sessioni, non aggiunte ({len(present)}):\n"
+        extra = (f"\n\n📌 Già nelle giornate, non aggiunte ({len(present)}):\n"
                  + "\n".join(f"• {escape(p)}" for p in present))
     help_ = ("\n\n✅ = nomi già conosciuti dal bot · ⚠️ = nome nuovo o incerto: controllalo.\n"
              "Tocca ✏️ per scegliere il nome giusto (letto, suggerito o scritto a mano) o ignorare la partita, "
@@ -1753,7 +1781,7 @@ def _add_to_draft(data: dict, items: list[dict], existing: list[tuple[Match, Ses
 
 
 async def new_session_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    """Screenshot mandato al punto 2 di /crea_sessione: le partite lette entrano nell'elenco."""
+    """Screenshot mandato al punto 2 di /crea_giornata: le partite lette entrano nell'elenco."""
     found = await _ocr_photo(update)
     if found is None:
         return ASK_MATCHES
@@ -1833,7 +1861,7 @@ async def new_session_draft_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
     if times:
         kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"⏰ {times[0]} (prima partita)",
                                                          callback_data=f"nt:{times[0]}")]])
-    await reply(update, f"Ok, {len(draft)} partite.\n\n3/3 – A che ora inizia la sessione?\n"
+    await reply(update, f"Ok, {len(draft)} partite.\n\n3/3 – A che ora inizia la giornata?\n"
                         f"Esempi: <code>25/11/2026 15:30</code>, <code>domani 15:30</code>, <code>15:30</code>\n"
                         f"(fuso orario {c.tz.key}; i sondaggi si chiudono {c.close_minutes_before} minuti prima)",
                 reply_markup=kb)
@@ -1841,7 +1869,7 @@ async def new_session_draft_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -
 
 
 async def new_session_from_shots(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> int:
-    """Bottone «Crea sessione» sotto il resoconto degli screenshot."""
+    """Bottone «Crea giornata» sotto il resoconto degli screenshot."""
     q = update.callback_query
     if not is_admin(update, ctx):
         await q.answer("Solo admin", show_alert=True)
@@ -1854,14 +1882,14 @@ async def new_session_from_shots(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
         return ConversationHandler.END
     ctx.user_data["new"] = {"draft": drafts, "present": []}
     ctx.user_data.pop("fix_typing", None)
-    await reply(update, f"🆕 Nuova sessione con {len(drafts)} partite.\n\n1/3 – Come si chiama? "
+    await reply(update, f"🆕 Nuova giornata con {len(drafts)} partite.\n\n1/3 – Come si chiama? "
                         "(es. <i>Sabato pomeriggio</i>)\n\n/annulla per uscire.")
     return ASK_NAME
 
 
 async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Screenshot mandato in privato dall'admin (fuori da /crea_sessione): risultati da salvare oppure
-    partite da giocare (dice quali sono già in una sessione e propone di creare le altre)."""
+    """Screenshot mandato in privato dall'admin (fuori da /crea_giornata): risultati da salvare oppure
+    partite da giocare (dice quali sono già in una giornata e propone di creare le altre)."""
     if not is_admin(update, ctx):
         return
     found = await _ocr_photo(update)
@@ -1926,11 +1954,11 @@ async def _shots_report(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, user_data:
 
 
 def _shot_list(user_data: dict) -> tuple[str, InlineKeyboardMarkup | None]:
-    """Partite lette dagli screenshot e non ancora in una sessione, con ✏️ per ognuna e 🆕 Crea sessione."""
+    """Partite lette dagli screenshot e non ancora in una giornata, con ✏️ per ognuna e 🆕 Crea giornata."""
     items = user_data.get("shot_new") or []
     if not items:
         return "Nessuna partita da creare.", None
-    lines = [f"🆕 Non ancora in una sessione ({len(items)}):"]
+    lines = [f"🆕 Non ancora in una giornata ({len(items)}):"]
     lines += [_draft_line(i, it) for i, it in enumerate(items, 1)]
     if any(not (it["st1"] == it["st2"] == "ok") for it in items):
         lines.append("\nTocca ✏️ N per scegliere il nome giusto o ignorare la partita.")
@@ -1942,7 +1970,7 @@ def _shot_list(user_data: dict) -> tuple[str, InlineKeyboardMarkup | None]:
             row = []
     if row:
         rows.append(row)
-    rows.append([InlineKeyboardButton(f"🆕 Crea sessione con queste {len(items)}", callback_data="shot:new")])
+    rows.append([InlineKeyboardButton(f"🆕 Crea giornata con queste {len(items)}", callback_data="shot:new")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
@@ -1984,7 +2012,7 @@ def _fix_menu(it: dict, where: str, i: int) -> tuple[str, InlineKeyboardMarkup]:
 
 
 async def _after_fix(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, where: str, idx: int) -> str:
-    """Dopo una correzione: se ora la partita è già in una sessione la toglie (e lo dice)."""
+    """Dopo una correzione: se ora la partita è già in una giornata la toglie (e lo dice)."""
     items = _fix_items(user_data, where)
     it = items[idx]
     s = _present(it, await _recent_matches(ctx))
@@ -1996,11 +2024,11 @@ async def _after_fix(ctx: ContextTypes.DEFAULT_TYPE, user_data: dict, where: str
         present = user_data["new"].setdefault("present", [])
         if label not in present:
             present.append(label)
-    return f"📌 {escape(it['p1'])} - {escape(it['p2'])} è già nella sessione #{s.id} {escape(s.name)}: tolta.\n\n"
+    return f"📌 {escape(it['p1'])} - {escape(it['p2'])} è già nella giornata #{s.id} {escape(s.name)}: tolta.\n\n"
 
 
 async def cb_fix(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Tasti ✏️ sulle partite lette dagli screenshot (resoconto o elenco di /crea_sessione)."""
+    """Tasti ✏️ sulle partite lette dagli screenshot (resoconto o elenco di /crea_giornata)."""
     q = update.callback_query
     if not is_admin(update, ctx):
         await q.answer("Solo admin", show_alert=True)
@@ -2080,9 +2108,11 @@ def pct(points: int, answered: int) -> int | None:
     return (points * 200 + answered) // (2 * answered) if answered else None  # arrotonda 0,5 per eccesso
 
 
-def _rank_line(p: int, name: str, pts: int, answered: int) -> str:
-    pc = pct(pts, answered)
-    return f"{p}. {escape(name)} – <b>{pts}</b> ({pts}/{answered}" + (f", {pc}%)" if pc is not None else ")")
+def _rank_line(p: int, name: str, pts: int, answered: int, right: int | None = None) -> str:
+    """right = risposte giuste (None = come i punti)."""
+    right = pts if right is None else right
+    pc = pct(right, answered)
+    return f"{p}. {escape(name)} – <b>{pts}</b> ({right}/{answered}" + (f", {pc}%)" if pc is not None else ")")
 
 
 def pop_txt_flag(ctx: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -2106,13 +2136,13 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     elif session:
         rows = await d.ranking(session_id=session.id, tag=tag)
         done, total = await d.results_progress(session_id=session.id)
-        title, subtitle = "Classifica sessione", f"{session.name} · risultati {done}/{total}"
+        title, subtitle = "Classifica giornata", f"{session.name} · risultati {done}/{total}"
     else:
         rows = await d.ranking(chat_id=scope_chat, tag=tag)
         done, total = await d.results_progress(chat_id=scope_chat)
         title, subtitle = "Classifica globale", f"Tutti gli eventi · risultati {done}/{total}"
     pos = competition_positions([r.points for r in rows])
-    table = [(p, r.display, r.points, r.answered) for p, r in zip(pos, rows)]
+    table = [(p, r.display, r.points, r.answered, r.correct) for p, r in zip(pos, rows)]
     footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n\n"
 
@@ -2150,7 +2180,7 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
 
 
 def _is_txt_command(update: Update) -> bool:
-    """/ranking_txt, /ranking_sessione_txt, /ranking_evento_txt: solo testo e nessun tag."""
+    """/ranking_txt, /ranking_giornata_txt, /ranking_evento_txt: solo testo e nessun tag."""
     text = (update.effective_message.text or "") if update.effective_message else ""
     cmd = text.split(maxsplit=1)[0].split("@")[0].lower() if text else ""
     return cmd.endswith("_txt")
@@ -2183,7 +2213,7 @@ async def _start_ranking_flow(update: Update, ctx: ContextTypes.DEFAULT_TYPE, ki
 
 
 async def _ranking_target(ctx: ContextTypes.DEFAULT_TYPE, kind: str, ref_id: int) -> dict | None:
-    """Argomenti per send_ranking, None se la sessione/evento non esiste più."""
+    """Argomenti per send_ranking, None se la giornata/evento non esiste più."""
     d = db(ctx)
     if kind == "s":
         s = await d.get_session(ref_id)
@@ -2221,7 +2251,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     go = len(rest) > 2 and rest[2] == "go"
     target = await _ranking_target(ctx, kind, ref_id)
     if target is None:
-        await q.answer("Sessione o evento non trovato", show_alert=True)
+        await q.answer("Giornata o evento non trovato", show_alert=True)
         return
     chat_id = q.message.chat.id
     private = getattr(q.message.chat, "type", ChatType.PRIVATE) == ChatType.PRIVATE
@@ -2266,7 +2296,7 @@ async def cmd_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if is_admin(update, ctx):
         await _start_ranking_flow(update, ctx, "g", 0)
         return
-    # Nel gruppo: tutte le sessioni lanciate in quel gruppo. In privato: tutte le sessioni.
+    # Nel gruppo: tutte le giornate lanciate in quel gruppo. In privato: tutte le giornate.
     scope = None if chat.type == ChatType.PRIVATE else chat.id
     notag = _is_txt_command(update)
     await send_ranking(ctx, chat.id, scope_chat=scope, text_only=pop_txt_flag(ctx) or notag, tag=not notag)
@@ -2286,7 +2316,7 @@ async def cmd_ranking_session(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         ss = await d.list_sessions(1)
         s = ss[0] if ss else None
     if not s:
-        await reply(update, "Sessione non trovata. Uso: /ranking_sessione [<i>id</i>]")
+        await reply(update, "Giornata non trovata. Uso: /ranking_giornata [<i>id</i>]")
         return
     if is_admin(update, ctx):
         await _start_ranking_flow(update, ctx, "s", s.id)
@@ -2428,8 +2458,11 @@ async def cmd_start_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                             f"Chiudilo prima con <code>/end_event {active.id}</code>")
         return
     eid = await d.create_event(name, update.effective_user.id)
-    await reply(update, f"🏁 Evento aperto: <b>{escape(name)}</b>\nID evento: <b>{eid}</b>\n\n"
-                        f"Le sessioni create da ora con /crea_sessione faranno parte di questo evento.\n"
+    await reply(update, f"🏁 Evento aperto: <b>{escape(name)}</b>\nID evento: <b>{eid}</b>\n"
+                        f"Regolamento: <b>giornate</b> (vittoria {scoring.WIN_POINTS} pt, extra "
+                        f"{scoring.EXTRA_POINTS} pt, bonus Sensitivo e 9 Dart). Per il vecchio: "
+                        f"<code>/regole_evento {eid} classico</code>\n\n"
+                        f"Le giornate create da ora con /crea_giornata faranno parte di questo evento.\n"
                         f"Classifica: <code>/ranking_evento {eid}</code> · chiusura: <code>/end_event {eid}</code>")
 
 
@@ -2464,52 +2497,100 @@ async def cmd_events(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     out = []
     for ev, n in events:
         state = "🟢 in corso" if ev.ended_at is None else f"🏁 chiuso il {ev.ended_at.astimezone(c.tz):%d/%m}"
-        out.append(f"<b>#{ev.id}</b> {escape(ev.name)} – {state} · {n} sessioni")
+        out.append(f"<b>#{ev.id}</b> {escape(ev.name)} – {state} · {n} giornate · regole {ev.rules}")
     await reply(update, "\n".join(out))
 
 
-async def cmd_session_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/sessione_evento <id_sessione> <id_evento|nessuno>: corregge l'evento di una sessione."""
+async def cmd_event_rules(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/regole_evento [<id o nome>] [giornate|classico]: mostra o cambia il regolamento punti di un evento."""
     if not is_admin(update, ctx):
         return
     d = db(ctx)
-    usage = "Uso: /sessione_evento <i>id_sessione</i> <i>id_evento</i> (oppure <i>nessuno</i>)"
+    args = list(ctx.args or [])
+    rules = args.pop().lower() if args and args[-1].lower() in scoring.RULES else None
+    ref = " ".join(args).strip()
+    ev = await d.find_event(ref) if ref else await d.latest_event()
+    if not ev:
+        await reply(update, "Evento non trovato. Uso: /regole_evento [<i>id o nome</i>] giornate|classico")
+        return
+    if rules:
+        await d.set_event_rules(ev.id, rules)
+        ev.rules = rules
+    detail = (f"vittoria {scoring.WIN_POINTS} pt, domanda extra {scoring.EXTRA_POINTS} pt, "
+              f"🧙‍♂️ Sensitivo +{scoring.SENSITIVO_POINTS} (vincitore votato da meno del "
+              f"{int(scoring.SENSITIVO_SHARE * 100)}%), 🎯 9 Dart +{scoring.NINE_DART_POINTS} "
+              f"(soglia per giornata: /nine_dart)"
+              if ev.rules == scoring.RULES_DAYS else "1 punto per ogni vincitore indovinato")
+    await reply(update, f"Evento <b>#{ev.id} {escape(ev.name)}</b>: regolamento <b>{ev.rules}</b>\n{detail}\n"
+                        f"🏆 Vince l'evento: {WINNER_POINTS} pt"
+                        + ("" if rules else "\n\nPer cambiarlo: <code>/regole_evento "
+                           f"{ev.id} giornate</code> oppure <code>classico</code>"))
+
+
+async def cmd_nine_dart(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/nine_dart <id_giornata> [N]: risposte giuste che servono per il bonus 9 Dart in quella giornata."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    args = [a.lstrip("#") for a in ctx.args or []]
+    usage = "Uso: /nine_dart <i>id_giornata</i> <i>N</i> (es. <code>/nine_dart 12 10</code>; di base 9)"
+    s = await d.get_session(int(args[0])) if args and args[0].isdigit() else None
+    if not s:
+        await reply(update, usage)
+        return
+    if len(args) > 1:
+        if not args[1].isdigit() or not 1 <= int(args[1]) <= 99:
+            await reply(update, usage)
+            return
+        n = int(args[1])
+        await d.set_nine_dart(s.id, None if n == scoring.NINE_DART_DEFAULT else n)
+        s.nine_dart = n
+    await reply(update, f"🎯 9 Dart in <b>#{s.id} {escape(s.name)}</b>: almeno <b>{s.nine_dart_target}</b> "
+                        f"risposte giuste per +{scoring.NINE_DART_POINTS} punti.")
+
+
+async def cmd_session_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/giornata_evento <id_giornata> <id_evento|nessuno>: corregge l'evento di una giornata."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    usage = "Uso: /giornata_evento <i>id_giornata</i> <i>id_evento</i> (oppure <i>nessuno</i>)"
     if len(ctx.args) < 2 or not ctx.args[0].lstrip("#").isdigit():
         await reply(update, usage)
         return
     s = await d.get_session(int(ctx.args[0].lstrip("#")))
     if not s:
-        await reply(update, "Sessione non trovata.")
+        await reply(update, "Giornata non trovata.")
         return
     ref = " ".join(ctx.args[1:]).strip()
     if ref.lower() in ("nessuno", "none", "0", "-"):
         await d.set_session_event(s.id, None)
-        await reply(update, f"Sessione #{s.id} tolta dall'evento.")
+        await reply(update, f"Giornata #{s.id} tolta dall'evento.")
         return
     ev = await d.find_event(ref)
     if not ev:
         await reply(update, "Evento non trovato. " + usage)
         return
     await d.set_session_event(s.id, ev.id)
-    await reply(update, f"Sessione <b>#{s.id} {escape(s.name)}</b> → evento <b>#{ev.id} {escape(ev.name)}</b>.")
+    await reply(update, f"Giornata <b>#{s.id} {escape(s.name)}</b> → evento <b>#{ev.id} {escape(ev.name)}</b>.")
 
 
 async def cmd_add_winner(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/aggiungi_winner <id_sessione>: sondaggio "VINCE L'EVENTO" con i giocatori della sessione."""
+    """/aggiungi_winner <id_giornata>: sondaggio "VINCE L'EVENTO" con i giocatori della giornata."""
     if not is_admin(update, ctx):
         return
     d = db(ctx)
     sid = parse_session_arg(ctx)
     s = await d.get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /aggiungi_winner <i>id_sessione</i> (gli ID sono in /sessioni)")
+        await reply(update, "Uso: /aggiungi_winner <i>id_giornata</i> (gli ID sono in /giornate)")
         return
     m, status = await d.add_winner_poll(s.id)
     if status == "exists":
-        await reply(update, f"La sessione #{s.id} ha già il sondaggio <b>{escape(WINNER_LABEL)}</b>.")
+        await reply(update, f"La giornata #{s.id} ha già il sondaggio <b>{escape(WINNER_LABEL)}</b>.")
         return
     if m is None:
-        await reply(update, f"La sessione #{s.id} non ha abbastanza giocatori per il sondaggio vincitore.")
+        await reply(update, f"La giornata #{s.id} non ha abbastanza giocatori per il sondaggio vincitore.")
         return
     launch = (f"È già lanciata: nel gruppo pubblica solo questo con <code>/lancia_sondaggi {s.id} mancanti</code>"
               if s.launched_at else f"Nel gruppo lancia: <code>/lancia_sondaggi {s.id}</code>")
@@ -2517,42 +2598,42 @@ async def cmd_add_winner(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def cmd_close_polls(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/chiudi_sondaggi <id>: chiude subito i sondaggi di una sessione e lo annuncia nel gruppo."""
+    """/chiudi_sondaggi <id>: chiude subito i sondaggi di una giornata e lo annuncia nel gruppo."""
     if not is_admin(update, ctx):
         return
     d = db(ctx)
     sid = parse_session_arg(ctx)
     s = await d.get_session(sid) if sid else None
     if not s:
-        await reply(update, "Uso: /chiudi_sondaggi <i>id_sessione</i>")
+        await reply(update, "Uso: /chiudi_sondaggi <i>id_giornata</i>")
         return
     if not s.launched_at:
-        await reply(update, f"La sessione #{s.id} non è ancora stata lanciata: non ci sono sondaggi da chiudere.")
+        await reply(update, f"La giornata #{s.id} non è ancora stata lanciata: non ci sono sondaggi da chiudere.")
         return
     if s.closed_at:
-        await reply(update, f"I sondaggi della sessione #{s.id} sono già chiusi.")
+        await reply(update, f"I sondaggi della giornata #{s.id} sono già chiusi.")
         return
     await _close_session(ctx, s, manual=True)
     await reply(update, f"🔒 Sondaggi di <b>#{s.id} {escape(s.name)}</b> chiusi, con il messaggio nel gruppo.\n"
                         f"Se andavano chiusi prima e vuoi togliere i voti arrivati dopo, usa "
-                        f"<code>/orario_sessione {s.id} gg/mm hh:mm</code> con l'orario di inizio giusto.")
+                        f"<code>/orario_giornata {s.id} gg/mm hh:mm</code> con l'orario di inizio giusto.")
 
 
 async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/orario_sessione <id> <orario>: corregge l'orario di inizio (e quindi di chiusura dei sondaggi).
+    """/orario_giornata <id> <orario>: corregge l'orario di inizio (e quindi di chiusura dei sondaggi).
 
     Se la nuova chiusura è già passata: toglie i voti arrivati dopo e chiude subito i sondaggi."""
     if not is_admin(update, ctx):
         return
     c, d = cfg(ctx), db(ctx)
-    usage = ("Uso: /orario_sessione <i>id</i> <i>orario</i>\nEsempi: <code>/orario_sessione 6 28/11 14:00</code>, "
-             "<code>/orario_sessione 6 oggi 14:00</code>")
+    usage = ("Uso: /orario_giornata <i>id</i> <i>orario</i>\nEsempi: <code>/orario_giornata 6 28/11 14:00</code>, "
+             "<code>/orario_giornata 6 oggi 14:00</code>")
     if len(ctx.args) < 2 or not ctx.args[0].lstrip("#").isdigit():
         await reply(update, usage)
         return
     s = await d.get_session(int(ctx.args[0].lstrip("#")))
     if not s:
-        await reply(update, "Sessione non trovata.")
+        await reply(update, "Giornata non trovata.")
         return
     try:
         start = parse_start(" ".join(ctx.args[1:]), c.tz)
@@ -2561,7 +2642,7 @@ async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     await d.set_session_start(s.id, start)
     closes = start - timedelta(minutes=c.close_minutes_before)
-    lines = [f"⏰ Sessione <b>#{s.id} {escape(s.name)}</b>: inizio {fmt_dt(start, c.tz)}, "
+    lines = [f"⏰ Giornata <b>#{s.id} {escape(s.name)}</b>: inizio {fmt_dt(start, c.tz)}, "
              f"chiusura sondaggi {fmt_dt(closes, c.tz)}."]
     if closes <= now_utc():
         removed = await d.delete_votes_after(s.id, closes)
@@ -2571,7 +2652,7 @@ async def cmd_session_time(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
             await _close_session(ctx, await d.get_session(s.id))
             lines.append("🔒 Sondaggi chiusi ora, con il messaggio nel gruppo.")
     elif s.closed_at:
-        lines.append("⚠️ I sondaggi di questa sessione erano già chiusi: Telegram non permette di riaprirli.")
+        lines.append("⚠️ I sondaggi di questa giornata erano già chiusi: Telegram non permette di riaprirli.")
     await reply(update, "\n".join(lines))
 
 
@@ -3238,7 +3319,7 @@ def setup(app: Application) -> None:
     # Il bottone "Salva" è nell'ultimo messaggio della conversazione: per_message non serve.
     warnings.filterwarnings("ignore", message="If 'per_message=False'", category=PTBUserWarning)
     conv = ConversationHandler(
-        entry_points=[CommandHandler("crea_sessione", new_session_start, filters=private),
+        entry_points=[CommandHandler(["crea_giornata", "crea_sessione"], new_session_start, filters=private),
                       CallbackQueryHandler(new_session_from_shots, pattern=r"^shot:new$")],
         states={
             ASK_NAME: [MessageHandler(filters.TEXT & ~filters.COMMAND, new_session_name)],
@@ -3288,26 +3369,29 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
-    app.add_handler(CommandHandler("sessioni", cmd_sessions))
+    app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
     app.add_handler(CommandHandler("partite", cmd_matches))
-    app.add_handler(CommandHandler(["delete_session", "elimina_sessione"], cmd_delete_session))
+    app.add_handler(CommandHandler(["delete_session", "elimina_giornata", "elimina_sessione"], cmd_delete_session))
     app.add_handler(CommandHandler("delete_event", cmd_delete_event))
     app.add_handler(CommandHandler("delete_match", cmd_delete_match))
     app.add_handler(CommandHandler("lancia_sondaggi", cmd_launch))
     app.add_handler(CommandHandler("muta", cmd_mute))
     app.add_handler(CommandHandler("smuta", cmd_unmute))
     app.add_handler(CommandHandler("membri", cmd_members))
-    app.add_handler(CommandHandler("risultati_sessione", cmd_results))
+    app.add_handler(CommandHandler(["risultati_giornata", "risultati_sessione"], cmd_results))
     app.add_handler(CommandHandler("risultato_partita", cmd_match_result))
     app.add_handler(CommandHandler(["ranking", "ranking_txt"], cmd_ranking))
-    app.add_handler(CommandHandler(["ranking_sessione", "ranking_sessione_txt"], cmd_ranking_session))
+    app.add_handler(CommandHandler(["ranking_giornata", "ranking_giornata_txt", "ranking_sessione", "ranking_sessione_txt"],
+                                   cmd_ranking_session))
     app.add_handler(CommandHandler(["ranking_evento", "ranking_evento_txt"], cmd_ranking_event))
     app.add_handler(CommandHandler("classifica_finale", cmd_final_ranking))
     app.add_handler(CommandHandler("start_event", cmd_start_event))
     app.add_handler(CommandHandler("end_event", cmd_end_event))
     app.add_handler(CommandHandler("eventi", cmd_events))
-    app.add_handler(CommandHandler("sessione_evento", cmd_session_event))
-    app.add_handler(CommandHandler("orario_sessione", cmd_session_time))
+    app.add_handler(CommandHandler("regole_evento", cmd_event_rules))
+    app.add_handler(CommandHandler("nine_dart", cmd_nine_dart))
+    app.add_handler(CommandHandler(["giornata_evento", "sessione_evento"], cmd_session_event))
+    app.add_handler(CommandHandler(["orario_giornata", "orario_sessione"], cmd_session_time))
     app.add_handler(CommandHandler("chiudi_sondaggi", cmd_close_polls))
     app.add_handler(CommandHandler("aggiungi_winner", cmd_add_winner))
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
@@ -3343,19 +3427,21 @@ BOT_COMMANDS_PRIVATE = [
     ("start_event", "Apri un evento: /start_event nome"),
     ("end_event", "Chiudi l'evento in corso"),
     ("eventi", "Elenco eventi"),
-    ("crea_sessione", "Crea una sessione di sondaggi"),
-    ("sessioni", "Elenco sessioni"),
-    ("orario_sessione", "Correggi orario: /orario_sessione id 28/11 14:00"),
+    ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
+    ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
+    ("crea_giornata", "Crea una giornata di sondaggi"),
+    ("giornate", "Elenco giornate"),
+    ("orario_giornata", "Correggi orario: /orario_giornata id 28/11 14:00"),
     ("chiudi_sondaggi", "Chiudi subito i sondaggi: /chiudi_sondaggi id"),
-    ("partite", "Elenco partite di una sessione: /partite id"),
+    ("partite", "Elenco partite di una giornata: /partite id"),
     ("tabellone", "Immagine del tabellone dell'evento"),
     ("tabellone_imposta", "Accoppiamenti del 1° turno del tabellone"),
-    ("risultati_sessione", "Inserisci i risultati: /risultati_sessione id"),
+    ("risultati_giornata", "Inserisci i risultati: /risultati_giornata id"),
     ("risultato_partita", "Risultato di una partita: /risultato_partita id"),
     ("aggiungi_winner", "Sondaggio vince l'evento: /aggiungi_winner id"),
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica di un evento"),
-    ("ranking_sessione", "Classifica di una sessione"),
+    ("ranking_giornata", "Classifica di una giornata"),
     ("classifica_finale", "Podio finale di un evento"),
     ("quantisiamo", "Post «Quanti siamo?» per il gruppo"),
     ("stats_chisiamo", "Percentuali di «Quanti siamo?»"),
@@ -3369,11 +3455,11 @@ BOT_COMMANDS_PRIVATE = [
 BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica dell'evento in corso"),
-    ("ranking_sessione", "Classifica dell'ultima sessione"),
+    ("ranking_giornata", "Classifica dell'ultima giornata"),
     ("classifica_finale", "Podio finale dell'evento"),
     ("ranking_txt", "Classifica globale in testo, senza tag"),
     ("ranking_evento_txt", "Classifica evento in testo, senza tag"),
-    ("ranking_sessione_txt", "Classifica sessione in testo, senza tag"),
+    ("ranking_giornata_txt", "Classifica giornata in testo, senza tag"),
 ]
 
 __all__ = ["setup", "BOT_COMMANDS_PRIVATE", "BOT_COMMANDS_GROUP"]

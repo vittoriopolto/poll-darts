@@ -1,6 +1,6 @@
 # PDC180 Poll Bot 🎯
 
-Bot Telegram per i pronostici sulle partite di freccette: per ogni partita di una sessione pubblica un
+Bot Telegram per i pronostici sulle partite di freccette: per ogni partita di una giornata pubblica un
 sondaggio nel gruppo, registra chi vota cosa, e dopo che l'admin inserisce i vincitori genera la
 classifica (+1 punto per ogni pronostico giusto), anche come immagine.
 
@@ -10,37 +10,37 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 
 | Dove | Comando | Cosa fa |
 |---|---|---|
-| privato o gruppo (admin) | `/start_event nome` | apre un evento e restituisce l'**ID evento**: tutte le sessioni create da ora ne fanno parte (un evento alla volta) |
+| privato o gruppo (admin) | `/start_event nome` | apre un evento e restituisce l'**ID evento**: tutte le giornate create da ora ne fanno parte (un evento alla volta) |
 | privato o gruppo (admin) | `/end_event [ID o nome]` | chiude l'evento (senza argomenti: quello in corso). I risultati si possono inserire anche dopo |
-| privato (admin) | `/eventi` | elenco eventi con numero di sessioni |
-| privato (admin) | `/sessione_evento ID_SESSIONE ID_EVENTO` | sposta una sessione in un altro evento (`nessuno` per toglierla) |
-| privato o gruppo (admin) | `/orario_sessione ID ORARIO` | corregge l'orario di inizio (es. `/orario_sessione 6 28/11 14:00`). Se la nuova chiusura è già passata toglie i voti arrivati dopo e chiude subito i sondaggi con il messaggio nel gruppo |
-| privato o gruppo (admin) | `/chiudi_sondaggi ID` | chiude subito i sondaggi della sessione e lo scrive nel gruppo (i voti già dati restano) |
-| privato (admin) | `/crea_sessione` | chiede nome, partite (`GIOCATORE 1 - GIOCATORE 2`, una per riga) e orario di inizio; salva e restituisce l'**ID sessione** |
+| privato (admin) | `/eventi` | elenco eventi con numero di giornate |
+| privato (admin) | `/giornata_evento ID_GIORNATA ID_EVENTO` | sposta una giornata in un altro evento (`nessuno` per toglierla) |
+| privato o gruppo (admin) | `/orario_giornata ID ORARIO` | corregge l'orario di inizio (es. `/orario_giornata 6 28/11 14:00`). Se la nuova chiusura è già passata toglie i voti arrivati dopo e chiude subito i sondaggi con il messaggio nel gruppo |
+| privato o gruppo (admin) | `/chiudi_sondaggi ID` | chiude subito i sondaggi della giornata e lo scrive nel gruppo (i voti già dati restano) |
+| privato (admin) | `/crea_giornata` | chiede nome, partite (`GIOCATORE 1 - GIOCATORE 2`, una per riga) e orario di inizio; salva e restituisce l'**ID giornata** |
 | gruppo (admin) | `/lancia_sondaggi ID` | muta il gruppo, pubblica la copertina "PDC180 POLL" e un sondaggio per partita, poi riapre il gruppo |
 | gruppo (admin) | `/lancia_sondaggi ID mancanti` | pubblica solo i sondaggi che non sono andati a buon fine (es. *Timed out*), senza copertina e senza mutare. Prima cancella dal gruppo l'eventuale sondaggio comparso comunque: il bot non lo conosce e i suoi voti non verrebbero contati |
-| — | (automatico) | i sondaggi si chiudono **5 minuti prima** dell'inizio sessione |
-| privato (admin) | `/risultati_sessione ID` | per ogni partita senza risultato: bottoni *Giocatore 1* / *Giocatore 2* / *Non disputata* / *Sessione non conclusa*. Rilanciandolo riprende da dove mancava |
-| privato (admin) | `/risultati_sessione ID tutte` | ripassa tutte le partite per correggere un risultato |
-| gruppo / privato | `/ranking` | classifica globale (nel gruppo: tutte le sessioni lanciate in quel gruppo) |
+| — | (automatico) | i sondaggi si chiudono **5 minuti prima** dell'inizio giornata |
+| privato (admin) | `/risultati_giornata ID` | per ogni partita senza risultato: bottoni *Giocatore 1* / *Giocatore 2* / *Non disputata* / *Giornata non conclusa*. Rilanciandolo riprende da dove mancava |
+| privato (admin) | `/risultati_giornata ID tutte` | ripassa tutte le partite per correggere un risultato |
+| gruppo / privato | `/ranking` | classifica globale (nel gruppo: tutte le giornate lanciate in quel gruppo) |
 | gruppo / privato | `/ranking_evento [ID o nome]` | classifica di un evento (default: quello in corso, o l'ultimo chiuso) |
-| gruppo / privato | `/ranking_sessione [ID]` | classifica di una sessione (default: l'ultima lanciata nel gruppo) |
-| gruppo / privato | `/classifica_finale [ID o nome]` | immagine col **podio** dell'evento (default: quello in corso, o l'ultimo chiuso): nome evento, date della prima e dell'ultima sessione, 1° al centro, 2° a sinistra, 3° a destra. I pari merito stanno insieme sullo stesso gradino. Da admin in privato: anteprima e bottone *📣 Manda sul gruppo* |
-| gruppo / privato | `/ranking_txt`, `/ranking_evento_txt`, `/ranking_sessione_txt` | stessa classifica ma solo testo (niente immagine) e con i nomi **senza @**, così nessuno riceve notifiche |
-| privato (admin) | `/sessioni` | elenco sessioni (dalla più recente per orario di inizio) con stato e risultati inseriti, e sotto le partite: tocca ✏️ accanto a una partita per aprire subito l'inserimento del suo risultato |
-| privato (admin) | `/risultato_partita ID` | dà o corregge il risultato di una sola partita (bottoni come in `/risultati_sessione`, più *Annulla*) |
-| privato (admin) | `/cerca_risultati ID` | cerca su TheSportsDB i risultati mancanti della sessione e li salva con un tasto (anche dal link 🔎 in `/sessioni`); sotto *Chi ha vinto?* c'è il tasto 🔎 *Cerca risultato* per una sola partita |
-| privato (admin) | *incolla testo* | incolla in chat i risultati copiati da diretta.it (blocchi Finale / giocatore / giocatore / punti / punti): il bot li abbina alle partite senza risultato delle sessioni di questi giorni e li salva con ✅ |
-| privato (admin) | 📷 *screenshot* | mandi uno o più screenshot di diretta.it (anche un album; vanno bene sovrapposti). Il bot legge le partite con l'OCR gratuito Tesseract (pacchetto `tesserocr`), salta quelle tagliate sul bordo e i doppioni. **Partite finite**: abbina i punteggi alle partite senza risultato e propone ✅ Salva, come per il testo incollato. **Partite da giocare**: dice quali sono 📌 già in una sessione (di 2 giorni fa fino a fra 3 giorni) e propone 🆕 *Crea sessione* con le altre. Accanto a ogni partita c'è ✏️: per ogni giocatore scegli ✅ il nome suggerito, 📝 quello letto o ⌨️ lo scrivi a mano, oppure 🗑 ignori la partita |
-| privato (admin) | `/crea_sessione` + 📷 | al punto 2, invece del testo, manda gli screenshot: arriva l'elenco con ✅ (nomi riconosciuti) o ⚠️ (nome nuovo o incerto), i tasti ✏️ N (stesse scelte: suggerito, letto, a mano, ignora) e 🗑 N per togliere, ➡️ *Avanti*; al punto 3 c'è il tasto con l'orario della prima partita. Le partite già in una sessione non vengono aggiunte |
+| gruppo / privato | `/ranking_giornata [ID]` | classifica di una giornata (default: l'ultima lanciata nel gruppo) |
+| gruppo / privato | `/classifica_finale [ID o nome]` | immagine col **podio** dell'evento (default: quello in corso, o l'ultimo chiuso): nome evento, date della prima e dell'ultima giornata, 1° al centro, 2° a sinistra, 3° a destra. I pari merito stanno insieme sullo stesso gradino. Da admin in privato: anteprima e bottone *📣 Manda sul gruppo* |
+| gruppo / privato | `/ranking_txt`, `/ranking_evento_txt`, `/ranking_giornata_txt` | stessa classifica ma solo testo (niente immagine) e con i nomi **senza @**, così nessuno riceve notifiche |
+| privato (admin) | `/giornate` | elenco giornate (dalla più recente per orario di inizio) con stato e risultati inseriti, e sotto le partite: tocca ✏️ accanto a una partita per aprire subito l'inserimento del suo risultato |
+| privato (admin) | `/risultato_partita ID` | dà o corregge il risultato di una sola partita (bottoni come in `/risultati_giornata`, più *Annulla*) |
+| privato (admin) | `/cerca_risultati ID` | cerca su TheSportsDB i risultati mancanti della giornata e li salva con un tasto (anche dal link 🔎 in `/giornate`); sotto *Chi ha vinto?* c'è il tasto 🔎 *Cerca risultato* per una sola partita |
+| privato (admin) | *incolla testo* | incolla in chat i risultati copiati da diretta.it (blocchi Finale / giocatore / giocatore / punti / punti): il bot li abbina alle partite senza risultato delle giornate di questi giorni e li salva con ✅ |
+| privato (admin) | 📷 *screenshot* | mandi uno o più screenshot di diretta.it (anche un album; vanno bene sovrapposti). Il bot legge le partite con l'OCR gratuito Tesseract (pacchetto `tesserocr`), salta quelle tagliate sul bordo e i doppioni. **Partite finite**: abbina i punteggi alle partite senza risultato e propone ✅ Salva, come per il testo incollato. **Partite da giocare**: dice quali sono 📌 già in una giornata (di 2 giorni fa fino a fra 3 giorni) e propone 🆕 *Crea giornata* con le altre. Accanto a ogni partita c'è ✏️: per ogni giocatore scegli ✅ il nome suggerito, 📝 quello letto o ⌨️ lo scrivi a mano, oppure 🗑 ignori la partita |
+| privato (admin) | `/crea_giornata` + 📷 | al punto 2, invece del testo, manda gli screenshot: arriva l'elenco con ✅ (nomi riconosciuti) o ⚠️ (nome nuovo o incerto), i tasti ✏️ N (stesse scelte: suggerito, letto, a mano, ignora) e 🗑 N per togliere, ➡️ *Avanti*; al punto 3 c'è il tasto con l'orario della prima partita. Le partite già in una giornata non vengono aggiunte |
 | privato (admin) | (punteggio) | quando il bot chiede *Chi ha vinto?*: **1)** tocchi il vincitore, poi i tasti 1️⃣–9️⃣ con i suoi punti, poi quelli del perdente (0️⃣ fino a uno meno del vincitore; c'è anche *Senza punteggio*); **2)** oppure scrivi i punti `2 3` (giocatore 1, spazio, giocatore 2) e il vincitore lo capisce da solo |
-| privato o gruppo (admin) | `/partite ID` | in testo: 🏆 nome evento, 📁 nome sessione, ⏰ orario di inizio e l'elenco delle partite (✓ giocata, con vincitore e punteggio in grassetto · ○ da giocare · 🚫 non disputata). In privato poi chiede con un bottone se mandarlo nel gruppo (quello in cui è stata lanciata la sessione, altrimenti quello dell'ultima sessione lanciata, altrimenti il gruppo in cui il bot ha visto attività più di recente); nel gruppo cancella il comando e lo manda come messaggio a sé |
+| privato o gruppo (admin) | `/partite ID` | in testo: 🏆 nome evento, 📁 nome giornata, ⏰ orario di inizio e l'elenco delle partite (✓ giocata, con vincitore e punteggio in grassetto · ○ da giocare · 🚫 non disputata). In privato poi chiede con un bottone se mandarlo nel gruppo (quello in cui è stata lanciata la giornata, altrimenti quello dell'ultima giornata lanciata, altrimenti il gruppo in cui il bot ha visto attività più di recente); nel gruppo cancella il comando e lo manda come messaggio a sé |
 | privato (admin) | `/tabellone_imposta [ID o nome evento]` | salva il **tabellone** dell'evento (default: quello in corso): incolli le partite del 1° turno nell'ordine del tabellone, una per riga, es. `1 Wessel Nijman NED - 64 Henry Coates ENG` (testa di serie e nazione facoltative, vanno bene anche le bandiere 🇳🇱; prima riga facoltativa `Titolo: …`). Servono 2, 4, 8, 16, 32 o 64 partite. Il testo si può mettere anche nello stesso messaggio del comando, a capo. Rilanciandolo si sostituisce |
-| privato o gruppo (admin) | `/tabellone [ID o nome evento]` | immagine del tabellone (stile PDC180: metà sinistra rossa, destra blu, finale al centro). I risultati sono quelli delle partite delle sessioni dell'evento, abbinate per nome (anche solo cognome o `Smith M.`): i vincitori avanzano da soli. In privato anteprima + bottone per mandarlo nel gruppo; nel gruppo lo pubblica subito |
-| privato (admin) | `/partite ID` + tabellone | se l'evento della sessione ha un tabellone, dopo l'elenco chiede **🏆 Aggiorno il tabellone?**: con *Sì* manda l'anteprima, poi chiede se mandare nel gruppo *Elenco + tabellone*, *Solo elenco*, *Solo tabellone* o *No* |
-| privato (admin) | `/delete_event ID o nome` | elimina un evento: bottoni "evento + sessioni" (cancella tutto, voti compresi) o "solo l'evento" (le sessioni restano, senza evento) |
-| privato (admin) | `/delete_session ID` | elimina una sessione con partite e voti; chiude i suoi sondaggi se ancora aperti |
-| privato (admin) | `/delete_match ID_SESSIONE [N]` | elimina la partita N (senza N mostra le partite come bottoni) e i suoi voti; le successive vengono rinumerate |
+| privato o gruppo (admin) | `/tabellone [ID o nome evento]` | immagine del tabellone (stile PDC180: metà sinistra rossa, destra blu, finale al centro). I risultati sono quelli delle partite delle giornate dell'evento, abbinate per nome (anche solo cognome o `Smith M.`): i vincitori avanzano da soli. In privato anteprima + bottone per mandarlo nel gruppo; nel gruppo lo pubblica subito |
+| privato (admin) | `/partite ID` + tabellone | se l'evento della giornata ha un tabellone, dopo l'elenco chiede **🏆 Aggiorno il tabellone?**: con *Sì* manda l'anteprima, poi chiede se mandare nel gruppo *Elenco + tabellone*, *Solo elenco*, *Solo tabellone* o *No* |
+| privato (admin) | `/delete_event ID o nome` | elimina un evento: bottoni "evento + giornate" (cancella tutto, voti compresi) o "solo l'evento" (le giornate restano, senza evento) |
+| privato (admin) | `/delete_session ID` | elimina una giornata con partite e voti; chiude i suoi sondaggi se ancora aperti |
+| privato (admin) | `/delete_match ID_GIORNATA [N]` | elimina la partita N (senza N mostra le partite come bottoni) e i suoi voti; le successive vengono rinumerate |
 | | | Ogni eliminazione chiede conferma con un bottone. I messaggi già pubblicati nel gruppo restano |
 | privato (admin) | `/crea_feedback` | crea un **feedback**: chiede il testo della domanda, poi le risposte una alla volta (*➕ Aggiungi risposta* / *✅ Fine domanda*), poi la domanda successiva, finché non premi *🛑 Stop feedback*. Restituisce l'**ID feedback** |
 | gruppo (admin) | `/consigli [ID]` | pubblica un'immagine "Dammi qualche feedback" con il bottone **Dai qualche consiglio sui sondaggi**: chi lo preme apre il bot in privato e risponde alle domande con i bottoni (default: l'ultimo feedback creato) |
@@ -62,25 +62,37 @@ il nome completo. Un nome mai visto resta come l'ha letto (⚠️ *nuovo*) e lo 
 Formati orario accettati: `25/11/2026 15:30`, `25/11 15:30`, `domani 15:30`, `15:30` (fuso `Europe/Rome`).
 Separatori partite accettati: `-`, `–`, `vs`. Numerazione iniziale (`1)`, `1.`) ignorata.
 
-Tre livelli di classifica: **sessione** → **evento** (insieme di sessioni) → **globale** (tutto).
-Il riepilogo di `/crea_sessione` mostra a quale evento verrà assegnata la sessione.
+Tre livelli di classifica: **giornata** → **evento** (insieme di giornate) → **globale** (tutto).
+Il riepilogo di `/crea_giornata` mostra a quale evento verrà assegnata la giornata.
 
 A fine inserimento risultati il bot offre il bottone **📣 Pubblica classifica nel gruppo**.
 
 **Classifiche lanciate da admin** (qualsiasi `/ranking…`, anche le `_txt` e il bottone qui sopra):
 il bot prepara la classifica e chiede con i bottoni 1) *Metto l'immagine?* sì/no, 2) *Taggo le persone?*
 sì/no. In privato poi manda l'anteprima di cosa pubblicherebbe e chiede **📣 Manda sul gruppo / Annulla**
-(gruppo = quello della sessione, altrimenti l'ultimo usato). Nel gruppo la terza domanda non c'è: pubblica subito.
+(gruppo = quello della giornata, altrimenti l'ultimo usato). Nel gruppo la terza domanda non c'è: pubblica subito.
 Chi ha scelto 🛑 Stop Tag resta comunque senza @. Per chi non è admin i comandi funzionano come prima.
 
 Con l'immagine: le immagini (1/2, 2/2…) arrivano insieme in un album con didascalia solo l'intro
 (titolo e sottotitolo), poi un messaggio di testo con la classifica completa.
 
+## Regolamento punti
+
+Ogni evento ha un regolamento (`/regole_evento [id] giornate|classico`). Gli eventi creati prima del Mondiale
+2026/27 restano **classico** (+1 per ogni vincitore indovinato); quelli nuovi sono **giornate**:
+
+- +3 per ogni "chi vince", +1 per ogni domanda extra (+180, AVG più alto, chiusura più alta), 🏆 Vince l'evento +2
+- 🧙‍♂️ **Sensitivo** +2: indovini un vincitore votato da meno del 25% di chi ha votato quella partita
+- 🎯 **9 Dart** +5: almeno N risposte giuste nella giornata (N = 9, si cambia con `/nine_dart ID_giornata N`)
+
+Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (provvisoria finché mancano
+risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.
+
 ## Come funziona Telegram (cose importanti)
 
 - **I voti arrivano a ogni click**, non a fine sondaggio: il bot riceve un update `poll_answer` ogni
   volta che qualcuno vota, cambia o ritira il voto. Quindi la classifica si può vedere anche a metà
-  sessione, appena hai inserito qualche risultato. Questo vale **solo per i sondaggi non anonimi**:
+  giornata, appena hai inserito qualche risultato. Questo vale **solo per i sondaggi non anonimi**:
   il bot li crea sempre con `is_anonymous=False`. Conseguenza: nel gruppo tutti possono vedere chi
   ha votato cosa.
 - **Elenco iscritti**: la Bot API **non permette** di scaricare la lista dei membri di un gruppo
@@ -192,4 +204,4 @@ Punteggio: +1 per ogni voto uguale al vincitore. Pari merito stile sportivo (1, 
 "non disputate" non danno punti a nessuno. Nella classifica la colonna "SU" indica quanti voti
 l'utente ha dato su partite che hanno già un risultato, e "%" la percentuale di pronostici giusti
 su quei voti (arrotondata). Aggiungendo `txt` ai comandi di classifica (es. `/ranking txt`,
-`/ranking_sessione 3 txt`, `/ranking_evento txt`) arriva solo il testo, senza immagine.
+`/ranking_giornata 3 txt`, `/ranking_evento txt`) arriva solo il testo, senza immagine.

@@ -130,11 +130,12 @@ async def scenario():
     upd, rep = make_update()
     await h.cmd_start_event(upd, make_ctx(bot, cfg, database, ["Open", "di", "Natale"]))
     assert "ID evento: <b>1</b>" in rep[0]
+    await database.set_event_rules(1, "classico")  # qui si prova il punteggio classico (+1 a partita)
     upd, rep = make_update()
     await h.cmd_start_event(upd, make_ctx(bot, cfg, database, ["Altro"]))
     assert "già un evento in corso" in rep[0]
 
-    # --- step 1: /crea_sessione
+    # --- step 1: /crea_giornata
     ctx = make_ctx(bot, cfg, database)
     upd, rep = make_update()
     assert await h.new_session_start(upd, ctx) == h.ASK_NAME
@@ -147,16 +148,16 @@ async def scenario():
     assert await h.new_session_time(upd, ctx) == h.ASK_CONFIRM
     upd, edits = make_cb("new:save")
     await h.new_session_confirm(upd, ctx)
-    assert "ID sessione: <b>1</b>" in edits[0]
+    assert "ID giornata: <b>1</b>" in edits[0]
     assert (await database.get_session(1)).event_id == 1
 
-    # --- /partite: evento, sessione, orario, elenco
+    # --- /partite: evento, giornata, orario, elenco
     upd, rep = make_update()
     await h.cmd_matches(upd, make_ctx(bot, cfg, database, ["1"]))
     assert rep[0].startswith("🏆 Open di Natale\n📁 Mercoledì pomeriggio\n⏰ ")
     assert rep[0].endswith("\n\n○ 1. Rossi - Bianchi\n○ 2. Verdi - Neri\n○ 3. Gialli - Blu"), rep[0]
-    assert "Nessun gruppo conosciuto" in rep[1]            # sessione mai lanciata, nessun gruppo noto
-    # nessuna sessione lanciata, ma il bot ha visto qualcuno scrivere nel gruppo: usa quel gruppo
+    assert "Nessun gruppo conosciuto" in rep[1]            # giornata mai lanciata, nessun gruppo noto
+    # nessuna giornata lanciata, ma il bot ha visto qualcuno scrivere nel gruppo: usa quel gruppo
     await database.upsert_user(777, "u777", "Nome", None, GROUP, "left")  # "left": non conta tra i membri
     assert await database.last_group_chat() == GROUP
     upd, rep = make_update()
@@ -254,7 +255,7 @@ async def scenario():
     assert await database.total_votes(1) == 9
     assert await database.count_members(GROUP) == 3            # registrati votando
 
-    # --- step 3: risultati, con interruzione "sessione non conclusa"
+    # --- step 3: risultati, con interruzione "giornata non conclusa"
     bot.calls.clear()
     upd, rep = make_update()
     await h.cmd_results(upd, make_ctx(bot, cfg, database, ["1"]))
@@ -295,7 +296,7 @@ async def scenario():
     assert (m3.winner, m3.score1, m3.score2) == (2, 2, 3)
     assert h._points_kb("pl:m:1:1:3", list(range(3)), None).inline_keyboard[0][0].text == "0️⃣"
 
-    # /sessioni: riga di stato + partite con ID e vincitore
+    # /giornate: riga di stato + partite con ID e vincitore
     upd, rep = make_update()
     await h.cmd_sessions(upd, make_ctx(bot, cfg, database))
     assert "risultati 3/3" in rep[0]
@@ -376,7 +377,7 @@ async def scenario():
     # immagine con didascalia solo l'intro, poi la classifica intera in un messaggio
     assert [c[0] for c in bot.calls] == ["photo", "msg", "photo", "msg"]
     cap = bot.calls[0][2]["caption"]
-    assert cap.startswith("🏆 <b>Classifica sessione</b>") and "player" not in cap
+    assert cap.startswith("🏆 <b>Classifica giornata</b>") and "player" not in cap
     assert "1. @player1 – <b>2</b> (2/3, 67%)" in bot.calls[1][1][1]
     assert "3. @player3 – <b>1</b> (1/3, 33%)" in bot.calls[1][1][1] and "🏆" not in bot.calls[1][1][1]
     # più immagini: un unico album, didascalia (intro) solo sulla prima, poi il testo completo
@@ -396,9 +397,9 @@ async def scenario():
     await h.cmd_ranking_session(upd, make_ctx(bot, cfg, database, ["1", "txt"]))
     await h.cmd_ranking(upd, make_ctx(bot, cfg, database, ["TXT"]))
     assert [c[0] for c in bot.calls] == ["msg", "msg"]
-    assert "Classifica sessione" in bot.calls[0][1][1] and "(2/3, 67%)" in bot.calls[0][1][1]
+    assert "Classifica giornata" in bot.calls[0][1][1] and "(2/3, 67%)" in bot.calls[0][1][1]
     # comandi _txt: solo testo e nomi senza @
-    for cmd, fn, args in (("/ranking_sessione_txt 1", h.cmd_ranking_session, ["1"]),
+    for cmd, fn, args in (("/ranking_giornata_txt 1", h.cmd_ranking_session, ["1"]),
                           ("/ranking_txt", h.cmd_ranking, []),
                           ("/ranking_evento_txt@pdc_test_bot", h.cmd_ranking_event, [])):
         bot.calls.clear()
@@ -490,7 +491,7 @@ async def scenario():
     assert f" {voter[1:]}" in txt and voter not in txt
     await database.set_tag_enabled(uid, True)
 
-    # --- eventi: classifica evento, chiusura, sessione fuori evento
+    # --- eventi: classifica evento, chiusura, giornata fuori evento
     assert {r.display: r.points for r in await database.ranking(event_id=1)} == pts
     bot.calls.clear()
     upd, rep = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")
@@ -513,9 +514,9 @@ async def scenario():
     assert (await database.get_session(sid2)).event_id == 1
     upd, rep = make_update()
     await h.cmd_events(upd, make_ctx(bot, cfg, database, []))
-    assert "2 sessioni" in rep[0]
+    assert "2 giornate" in rep[0]
 
-    # /sessioni: dalla più recente alla più vecchia per orario di inizio
+    # /giornate: dalla più recente alla più vecchia per orario di inizio
     ss = await database.list_sessions(15, by_start=True)
     assert len(ss) > 1 and [x.starts_at for x in ss] == sorted((x.starts_at for x in ss), reverse=True)
 
@@ -530,19 +531,19 @@ async def scenario():
     upd, edits = make_cb("delx")
     await h.cb_delete(upd, ctx)
     assert "non elimino" in edits[0]
-    # sessione: chiede conferma, poi elimina
+    # giornata: chiede conferma, poi elimina
     upd, rep = make_update()
     await h.cmd_delete_session(upd, make_ctx(bot, cfg, database, [str(sid3)]))
     assert "2 partite e 0 voti" in rep[0]
     await h.cb_delete(make_cb(f"dels:{sid3}")[0], ctx)
     assert await database.get_session(sid3) is None
-    # evento "solo evento": le sessioni restano senza evento
+    # evento "solo evento": le giornate restano senza evento
     upd, rep = make_update()
     await h.cmd_delete_event(upd, make_ctx(bot, cfg, database, ["1"]))
-    assert "Contiene 2 sessioni" in rep[0]
+    assert "Contiene 2 giornate" in rep[0]
     await h.cb_delete(make_cb("dele:1:only")[0], ctx)
     assert await database.get_event(1) is None and (await database.get_session(1)).event_id is None
-    # evento "+ sessioni": cancella anche voti
+    # evento "+ giornate": cancella anche voti
     eid = await database.create_event("Tmp", ADMIN)
     await database.set_session_event(1, eid)
     await h.cb_delete(make_cb(f"dele:{eid}:all")[0], ctx)
@@ -709,7 +710,7 @@ async def scenario_lookup(monkeypatch):
                                         [("Bissell T.", "Owen R."), ("Doets", "Edhouse"), ("Ross Smith", "Michael Smith")])
     m1, m2, m3 = await database.get_matches(sid)
 
-    # /sessioni: link 🔎 per la sessione con risultati mancanti
+    # /giornate: link 🔎 per la giornata con risultati mancanti
     upd, rep = make_update()
     await h.cmd_sessions(upd, make_ctx(bot, cfg, database))
     assert f'start=cr_{sid}">🔎 Cerca risultati</a>' in rep[0]
@@ -734,7 +735,7 @@ async def scenario_lookup(monkeypatch):
     await h.cb_lookup_match(upd, ctx)
     assert edits == [] and (await database.get_match(m3.id)).winner is None
 
-    # sessione: /start cr_ID → riepilogo, poi Salva
+    # giornata: /start cr_ID → riepilogo, poi Salva
     upd, rep = make_update()
     await h.cmd_start(upd, ctx_s := make_ctx(bot, cfg, database, [f"cr_{sid}"]))
     assert "trovati 1/2" in rep[0] and "(non trovata)" in rep[0]
@@ -760,7 +761,7 @@ async def scenario_lookup(monkeypatch):
     upd, rep = make_update(text="Finale\nSmith R.\nSmith M.\n3\n6\n11 L\n\nFinale\nRossi A.\nBianchi B.\n6\n0\n11 L")
     await h.on_score_text(upd, ctx_p := make_ctx(bot, cfg, database))
     assert "Letti 2 risultati" in rep[0] and "Ross Smith 3 - 6 Michael Smith 🆕 da salvare" in rep[0], rep[0]
-    assert "Rossi A. 6 - 0 Bianchi B. ⚪ non è nelle sessioni" in rep[0] and "Salvo i 1 🆕?" in rep[0]
+    assert "Rossi A. 6 - 0 Bianchi B. ⚪ non è nelle giornate" in rep[0] and "Salvo i 1 🆕?" in rep[0]
     bot.calls.clear()
     upd, _ = make_cb("lpok")
     await h.cb_paste_answer(upd, ctx_p)
@@ -882,7 +883,7 @@ def make_cb_replies(data):
 
 
 async def scenario_shots(monkeypatch):
-    """Screenshot di diretta.it: partite già presenti, nuove (crea sessione con modifica/cancella) e risultati."""
+    """Screenshot di diretta.it: partite già presenti, nuove (crea giornata con modifica/cancella) e risultati."""
     import asyncpg
     from pdc import ocr
     from pdc.ocr import ShotMatch
@@ -922,7 +923,7 @@ async def scenario_shots(monkeypatch):
     report = bot.calls[-1][1][1]
     assert "Ho letto 4 partite da giocare nelle 2 foto" in report, report
     assert "Già presenti (2)" in report and f"#{sid} 2° turno" in report
-    assert "Non ancora in una sessione (2)" in report
+    assert "Non ancora in una giornata (2)" in report
     assert "Sebastian Białecki - Rock J. <i>(nuovo)</i>" in report  # nome salvato + giocatore nuovo
     assert "Pietreczko R. <i>(nuovo)</i> - Ryan Joyce" in report
     kb = bot.calls[-1][2]["reply_markup"].inline_keyboard
@@ -937,8 +938,8 @@ async def scenario_shots(monkeypatch):
                                       "r2": "Zonneveld N.", "time": None})
     upd, edits = make_cb("fx:s:3:2:r")  # giocatore 2: tengo "Zonneveld N." come letto
     await h.cb_fix(upd, ctx)
-    # col suggerito del giocatore 1 (Michael Smith) la partita è già nella sessione: tolta
-    assert f"è già nella sessione #{sid}" in edits[-1] and "(2)" in edits[-1]
+    # col suggerito del giocatore 1 (Michael Smith) la partita è già nella giornata: tolta
+    assert f"è già nella giornata #{sid}" in edits[-1] and "(2)" in edits[-1]
     assert len(ctx.user_data["shot_new"]) == 2
     ctx.user_data["shot_new"].append({"p1": "Price G.", "p2": "Smith J.", "st1": "new", "st2": "unsure",
                                       "h1": None, "h2": "Michael Smith", "r1": "Price G.", "r2": "Smith J.",
@@ -955,7 +956,7 @@ async def scenario_shots(monkeypatch):
     await h.cb_fix(upd, ctx)
     assert "Ignorata: Price G. - Michael Smith" in edits[-1] and len(ctx.user_data["shot_new"]) == 2
 
-    # crea la sessione con le nuove
+    # crea la giornata con le nuove
     upd, _ = make_cb("shot:new")
     assert await h.new_session_from_shots(upd, ctx) == h.ASK_NAME
     upd, _ = make_update(text="Sabato sera")
@@ -986,14 +987,14 @@ async def scenario_shots(monkeypatch):
     upd, edits = make_cb("new:save")
     await h.new_session_confirm(upd, ctx)
     new_sid = sid + 1
-    assert f"ID sessione: <b>{new_sid}</b>" in edits[0]
+    assert f"ID giornata: <b>{new_sid}</b>" in edits[0]
     ms = await database.get_matches(new_sid)
     assert [(m.player1, m.player2) for m in ms] == [("Ricardo Pietreczko", "Ryan Joyce"),
                                                    ("Michael Smith", "Jermaine Wattimena")]
     s = await database.get_session(new_sid)
     assert s.starts_at.astimezone(TZ).strftime("%H:%M") == "15:00"
 
-    # dentro /crea_sessione: foto al punto 2, le partite già presenti non entrano
+    # dentro /crea_giornata: foto al punto 2, le partite già presenti non entrano
     reads = iter([[ShotMatch("Brooks B.", "Huybrechts K."), ShotMatch("Price G.", "Cross R.")]])
     ctx2 = make_ctx(bot, cfg, database)
     upd, _ = make_update()
@@ -1004,7 +1005,7 @@ async def scenario_shots(monkeypatch):
     assert await h.new_session_photo(upd, ctx2) == h.ASK_MATCHES
     txt = bot.calls[-1][1][1]
     assert "1. ⚠️ Price G. <i>(nuovo)</i> - Cross R. <i>(nuovo)</i>" in txt
-    assert "Già nelle sessioni, non aggiunte (1)" in txt and "Bradley Brooks - Kim Huybrechts" in txt
+    assert "Già nelle giornate, non aggiunte (1)" in txt and "Bradley Brooks - Kim Huybrechts" in txt
 
     # screenshot con partite finite: risultati da salvare
     reads = iter([[ShotMatch("Brooks B.", "Huybrechts K.", 4, 6), ShotMatch("Zonneveld N.", "Smith M.", 6, 2),
@@ -1014,7 +1015,7 @@ async def scenario_shots(monkeypatch):
     await h.on_photo(upd, ctx3)
     txt = bot.calls[-1][1][1]
     assert "Letti 3 risultati" in txt and "Bradley Brooks 4 - 6 Kim Huybrechts 🆕 da salvare" in txt, txt
-    assert "Michael Smith 2 - 6 Niels Zonneveld 🆕" in txt and "⚪ non è nelle sessioni" in txt
+    assert "Michael Smith 2 - 6 Niels Zonneveld 🆕" in txt and "⚪ non è nelle giornate" in txt
     upd, _ = make_cb("lpok")
     await h.cb_paste_answer(upd, ctx3)
     a, b = await database.get_matches(sid)
@@ -1046,7 +1047,7 @@ def test_shots_flow(monkeypatch):
 
 
 async def scenario_session_time():
-    """/orario_sessione: sessione creata col giorno sbagliato (chiusura domani) corretta a partite iniziate."""
+    """/orario_giornata: giornata creata col giorno sbagliato (chiusura domani) corretta a partite iniziate."""
     import asyncpg
     con = await asyncpg.connect(DSN)
     await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
@@ -1145,7 +1146,7 @@ async def scenario_winner():
     assert rk == {222: h.WINNER_POINTS, 333: 0}
     assert "<b>Van Gerwen</b>" in h.match_line(await database.get_match(wm.id))
 
-    # /aggiungi_winner su sessione già lanciata (es. creata da screenshot) + lancio dei mancanti
+    # /aggiungi_winner su giornata già lanciata (es. creata da screenshot) + lancio dei mancanti
     sid2 = await database.create_session("Da screenshot", datetime.now(TZ) + timedelta(hours=3), ADMIN,
                                          [("A", "B"), ("C", "D")])
     upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
@@ -1336,3 +1337,75 @@ async def scenario_suggestions():
 
 def test_suggestions_flow():
     asyncio.run(scenario_suggestions())
+
+
+async def scenario_days():
+    """Regolamento a giornate: punti 3, Sensitivo, 9 Dart con soglia per giornata, TOP 3 in /partite."""
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    old = await database.create_event("PC Finals", ADMIN)
+    # un evento creato prima dell'aggiornamento resta classico: lo simuliamo
+    await database.set_event_rules(old, "classico")
+    await database.end_event(old)
+    upd, rep = make_update()
+    await h.cmd_start_event(upd, make_ctx(bot, cfg, database, ["Mondiale"]))
+    eid = (await database.active_event()).id
+    assert (await database.get_event(eid)).rules == "giornate" and "Regolamento: <b>giornate</b>" in rep[0]
+
+    d1 = datetime.now(TZ) + timedelta(hours=2)
+    sid = await database.create_session("Giornata 1", d1, ADMIN, [("A", "B"), ("C", "D"), ("E", "F")], event_id=eid)
+    ms = await database.get_matches(sid)
+    for i, m in enumerate(ms):
+        await database.set_poll(m.id, f"q{i}", 10 + i)
+    early = d1 - timedelta(hours=1)
+    # 5 votanti. Partita 1 la vince B, votato solo da 1 (20%) -> Sensitivo per 1
+    picks = {1: (2, 1, 1), 2: (1, 1, 1), 3: (1, 1, 2), 4: (1, 2, 2), 5: (1, 2, 2)}
+    for uid, ch in picks.items():
+        await database.upsert_user(uid, f"user{uid}", "N", None)
+        for i, c in enumerate(ch):
+            await database.record_vote(f"q{i}", uid, c, early)
+    await database.set_winner(ms[0].id, 2)
+    await database.set_winner(ms[1].id, 1)
+
+    upd, rep = make_update()
+    await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    text = rep[0]
+    assert "<b>TOP 3 di Giornata</b> (provvisoria)" in text
+    assert "🥇 user1 - 8pt" in text          # 3 + 2 Sensitivo + 3
+    assert "🥈 user2 - 3pt\n🥈 user3 - 3pt" in text
+    assert "🧙‍♂️ Sensitivo: user1" in text and "9 Dart" not in text
+
+    # soglia 9 Dart a 2 per questa giornata: user1 la prende (2 giuste), nessun altro
+    upd, rep = make_update()
+    await h.cmd_nine_dart(upd, make_ctx(bot, cfg, database, [str(sid), "2"]))
+    assert "almeno <b>2</b>" in rep[0]
+    await database.set_winner(ms[2].id, 1)
+    upd, rep = make_update()
+    await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    text = rep[0]
+    assert "provvisoria" not in text
+    # user1: 3+2+3+3+5 = 16; user2: 3+3+5 = 11
+    assert "🥇 user1 - 16pt" in text and "🥈 user2 - 11pt" in text
+    assert "🎯 9 Dart: user1" in text and "🎯 9 Dart: user2" in text
+    rows = {r.user_id: r for r in await database.ranking(event_id=eid)}
+    assert (rows[1].points, rows[1].correct, rows[1].answered) == (16, 3, 3)
+
+    # /regole_evento: torna al classico e i punti diventano 1 a partita
+    upd, rep = make_update()
+    await h.cmd_event_rules(upd, make_ctx(bot, cfg, database, [str(eid), "classico"]))
+    assert "regolamento <b>classico</b>" in rep[0]
+    assert {r.user_id: r.points for r in await database.ranking(event_id=eid)}[1] == 3
+    upd, rep = make_update()
+    await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    assert "TOP 3" not in rep[0]
+    await database.close()
+
+
+def test_days_rules():
+    asyncio.run(scenario_days())
