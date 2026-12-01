@@ -21,7 +21,7 @@ from telegram.warnings import PTBUserWarning
 
 from . import bracket, images, livescore, ocr, scoring
 from .config import Config
-from .db import DB, WINNER_LABEL, WINNER_POINTS, Event, Match, Session, winner_options
+from .db import DB, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session, winner_options
 from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start, split_winner
 
 log = logging.getLogger(__name__)
@@ -131,6 +131,9 @@ HELP_ADMIN = (
     "/start_event <i>nome</i> – apre un evento: le giornate create da ora finiscono lì\n"
     "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
     "/eventi – elenco eventi\n"
+    "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
+    "senza nome elenca le fasi\n"
+    "/giornata_fase <i>id_giornata</i> <i>id_fase</i>|nessuna – sposta una giornata in un'altra fase\n"
     "/regole_evento [<i>id</i>] giornate|classico – regolamento punti dell'evento (nuovi eventi: giornate)\n"
     "/nine_dart <i>id_giornata</i> <i>N</i> – risposte giuste per il bonus 🎯 9 Dart in quella giornata (di base 9)\n"
     "/giornata_evento <i>id_giornata</i> <i>id_evento</i>|nessuno – sposta una giornata\n"
@@ -183,6 +186,7 @@ HELP_ALL = (
     "/ranking – classifica globale (aggiungi <i>txt</i> per averla solo come testo)\n"
     "/ranking_evento [<i>id o nome</i>] – classifica di un evento (default: quello in corso o l'ultimo)\n"
     "/ranking_giornata [<i>id</i>] – classifica di una giornata (default: l'ultima)\n"
+    "/ranking_fase [<i>id</i>] – classifica di una fase dell'evento (default: quella corrente)\n"
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
@@ -331,8 +335,11 @@ async def new_session_confirm(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     start = datetime.fromisoformat(data["start"])
     sid = await db(ctx).create_session(data["name"], start, update.effective_user.id, data["matches"],
                                        data.get("event_id"), winner_poll=bool(data.get("winner")))
+    saved = await db(ctx).get_session(sid)
+    ph = await db(ctx).get_phase(saved.phase_id) if saved and saved.phase_id else None
+    phase = f"Fase: <b>{escape(ph.name)}</b>\n" if ph else ""
     await q.edit_message_text(
-        f"✅ Giornata salvata.\n\nID giornata: <b>{sid}</b>\n\n"
+        f"✅ Giornata salvata.\n\nID giornata: <b>{sid}</b>\n{phase}\n"
         f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>", parse_mode=ParseMode.HTML)
     return ConversationHandler.END
 
@@ -369,7 +376,7 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         matches = await db(ctx).get_matches(s.id)
         done = sum(m.winner is not None for m in matches)
         state = ("🔒 chiusa" if s.closed_at else "🟢 sondaggi aperti") if s.launched_at else "📝 da lanciare"
-        ev = f" · evento #{s.event_id}" if s.event_id else ""
+        ev = (f" · evento #{s.event_id}" if s.event_id else "") + (f" · fase #{s.phase_id}" if s.phase_id else "")
         search = (f' · <a href="{_deep_link(ctx, f"cr_{s.id}")}">🔎 Cerca risultati</a>'
                   if matches and done < len(matches) else "")
         lines = [f"<b>#{s.id}</b> {escape(s.name)} – {fmt_dt(s.starts_at, c.tz)}",
@@ -2123,16 +2130,37 @@ def pop_txt_flag(ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     return found
 
 
+def medals_text(medals: list[int] | None, compact: bool) -> str:
+    """🥇4 🥈3 🥉5 (compact, classifica evento) oppure 🥇🥇🥇🥇🥈… (classifica di fase). Vuoto se nessuna."""
+    if not medals:
+        return ""
+    parts = [(m, n) for m, n in zip("🥇🥈🥉", medals) if n]
+    if compact:
+        return " ".join(f"{m}{n}" for m, n in parts)
+    return "".join(m * n for m, n in parts)
+
+
 async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session: Session | None = None,
-                       event: Event | None = None, scope_chat: int | None = None, text_only: bool = False,
-                       tag: bool = True) -> None:
-    """tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi."""
+                       event: Event | None = None, phase: Phase | None = None, scope_chat: int | None = None,
+                       text_only: bool = False, tag: bool = True) -> None:
+    """tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
+
+    Classifiche di fase ed evento: accanto al nome le medaglie vinte nelle giornate concluse."""
     c, d = cfg(ctx), db(ctx)
-    if event:
+    medal_mode = None  # None = niente medaglie, True = 🥇4 compatte, False = ripetute
+    if phase:
+        ev = await d.get_event(phase.event_id)
+        rows = await d.ranking(phase_id=phase.id, tag=tag)
+        done, total = await d.results_progress(phase_id=phase.id)
+        title = "Classifica fase"
+        subtitle = f"{phase.name}" + (f" · {ev.name}" if ev else "") + f" · risultati {done}/{total}"
+        medal_mode = False
+    elif event:
         rows = await d.ranking(event_id=event.id, tag=tag)
         done, total = await d.results_progress(event_id=event.id)
         state = "in corso" if event.ended_at is None else "concluso"
         title, subtitle = "Classifica evento", f"{event.name} ({state}) · risultati {done}/{total}"
+        medal_mode = True
     elif session:
         rows = await d.ranking(session_id=session.id, tag=tag)
         done, total = await d.results_progress(session_id=session.id)
@@ -2143,11 +2171,14 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         title, subtitle = "Classifica globale", f"Tutti gli eventi · risultati {done}/{total}"
     pos = competition_positions([r.points for r in rows])
     table = [(p, r.display, r.points, r.answered, r.correct) for p, r in zip(pos, rows)]
+    medals = ([medals_text(r.score.medals if r.score else None, medal_mode) for r in rows]
+              if medal_mode is not None else [""] * len(rows))
     footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n\n"
 
     async def send_text(intro: str = head) -> None:
-        lines = [_rank_line(*row) for row in table] or ["Nessun voto ancora."]
+        lines = [_rank_line(*row) + (f"   {m}" if m else "") for row, m in zip(table, medals)] \
+            or ["Nessun voto ancora."]
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
             if chunk and len(chunk) + len(line) > 3900:
@@ -2221,6 +2252,9 @@ async def _ranking_target(ctx: ContextTypes.DEFAULT_TYPE, kind: str, ref_id: int
     if kind == "e":
         ev = await d.get_event(ref_id)
         return {"event": ev} if ev else None
+    if kind == "f":
+        ph = await d.get_phase(ref_id)
+        return {"phase": ph} if ph else None
     return {}
 
 
@@ -2251,7 +2285,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     go = len(rest) > 2 and rest[2] == "go"
     target = await _ranking_target(ctx, kind, ref_id)
     if target is None:
-        await q.answer("Giornata o evento non trovato", show_alert=True)
+        await q.answer("Giornata, fase o evento non trovato", show_alert=True)
         return
     chat_id = q.message.chat.id
     private = getattr(q.message.chat, "type", ChatType.PRIVATE) == ChatType.PRIVATE
@@ -2337,6 +2371,86 @@ async def cmd_ranking_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         await _start_ranking_flow(update, ctx, "e", ev.id)
         return
     await send_ranking(ctx, update.effective_chat.id, event=ev, text_only=text_only, tag=not notag)
+
+
+async def cmd_ranking_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ranking_fase [id]: classifica di una fase (default: la fase corrente dell'evento in corso o dell'ultimo)."""
+    d = db(ctx)
+    notag = _is_txt_command(update)
+    text_only = pop_txt_flag(ctx) or notag
+    arg = (ctx.args[0].lstrip("#") if ctx.args else "")
+    if arg.isdigit():
+        ph = await d.get_phase(int(arg))
+    else:
+        ev = await d.latest_event()
+        ph = await d.current_phase(ev.id) if ev else None
+    if not ph:
+        await reply(update, "Fase non trovata. Uso: /ranking_fase [<i>id</i>] (vedi /fase)")
+        return
+    if is_admin(update, ctx):
+        await _start_ranking_flow(update, ctx, "f", ph.id)
+        return
+    await send_ranking(ctx, update.effective_chat.id, phase=ph, text_only=text_only, tag=not notag)
+
+
+# ---------------------------------------------------------------- fasi
+
+async def cmd_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/fase <nome>: apre una nuova fase nell'evento in corso. Senza nome: elenco delle fasi."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    ev = await d.active_event()
+    if not ev:
+        await reply(update, "Nessun evento in corso: aprine uno con /start_event <i>nome</i>")
+        return
+    name = " ".join(ctx.args or []).strip()
+    if len(name) > 80:
+        await reply(update, "Nome troppo lungo (max 80 caratteri).")
+        return
+    if name:
+        pid = await d.create_phase(ev.id, name)
+        await reply(update, f"🚩 Fase aperta: <b>{escape(name)}</b> (ID fase <b>{pid}</b>) in "
+                            f"<b>{escape(ev.name)}</b>.\nLe giornate create da ora finiscono qui.\n"
+                            f"Classifica: <code>/ranking_fase {pid}</code>")
+        return
+    phases = await d.list_phases(ev.id)
+    if not phases:
+        await reply(update, f"Nessuna fase in <b>{escape(ev.name)}</b>. Aprine una con /fase <i>nome</i> "
+                            f"(es. <code>/fase 1° turno</code>).")
+        return
+    lines = [f"<b>Fasi di {escape(ev.name)}</b>"]
+    for i, ph in enumerate(phases):
+        now = " ← corrente" if i == len(phases) - 1 else ""
+        lines.append(f"<b>#{ph.id}</b> {escape(ph.name)} · {ph.sessions} {'giornata' if ph.sessions == 1 else 'giornate'}{now}")
+    lines.append("\nNuova fase: /fase <i>nome</i> · spostare una giornata: /giornata_fase <i>id</i> <i>id_fase</i>")
+    await reply(update, "\n".join(lines))
+
+
+async def cmd_session_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/giornata_fase <id_giornata> <id_fase|nessuna>: corregge la fase di una giornata."""
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    args = [a.lstrip("#") for a in ctx.args or []]
+    usage = "Uso: /giornata_fase <i>id_giornata</i> <i>id_fase</i> (oppure <i>nessuna</i>)"
+    s = await d.get_session(int(args[0])) if len(args) == 2 and args[0].isdigit() else None
+    if not s:
+        await reply(update, usage)
+        return
+    if args[1].lower() in ("nessuna", "nessuno", "0", "-"):
+        await d.set_session_phase(s.id, None)
+        await reply(update, f"Giornata #{s.id} tolta dalla fase.")
+        return
+    ph = await d.get_phase(int(args[1])) if args[1].isdigit() else None
+    if not ph:
+        await reply(update, "Fase non trovata. " + usage)
+        return
+    if ph.event_id != s.event_id:
+        await reply(update, "Quella fase è di un altro evento: prima sposta la giornata con /giornata_evento.")
+        return
+    await d.set_session_phase(s.id, ph.id)
+    await reply(update, f"Giornata <b>#{s.id} {escape(s.name)}</b> → fase <b>{escape(ph.name)}</b>.")
 
 
 # ---------------------------------------------------------------- classifica finale (podio)
@@ -3389,6 +3503,9 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("end_event", cmd_end_event))
     app.add_handler(CommandHandler("eventi", cmd_events))
     app.add_handler(CommandHandler("regole_evento", cmd_event_rules))
+    app.add_handler(CommandHandler("fase", cmd_phase))
+    app.add_handler(CommandHandler("giornata_fase", cmd_session_phase))
+    app.add_handler(CommandHandler(["ranking_fase", "ranking_fase_txt"], cmd_ranking_phase))
     app.add_handler(CommandHandler("nine_dart", cmd_nine_dart))
     app.add_handler(CommandHandler(["giornata_evento", "sessione_evento"], cmd_session_event))
     app.add_handler(CommandHandler(["orario_giornata", "orario_sessione"], cmd_session_time))
@@ -3427,6 +3544,8 @@ BOT_COMMANDS_PRIVATE = [
     ("start_event", "Apri un evento: /start_event nome"),
     ("end_event", "Chiudi l'evento in corso"),
     ("eventi", "Elenco eventi"),
+    ("fase", "Apri una fase: /fase 1° turno (senza nome: elenco)"),
+    ("giornata_fase", "Sposta giornata: /giornata_fase id id_fase"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
@@ -3441,6 +3560,7 @@ BOT_COMMANDS_PRIVATE = [
     ("aggiungi_winner", "Sondaggio vince l'evento: /aggiungi_winner id"),
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica di un evento"),
+    ("ranking_fase", "Classifica di una fase"),
     ("ranking_giornata", "Classifica di una giornata"),
     ("classifica_finale", "Podio finale di un evento"),
     ("quantisiamo", "Post «Quanti siamo?» per il gruppo"),
@@ -3455,6 +3575,7 @@ BOT_COMMANDS_PRIVATE = [
 BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica dell'evento in corso"),
+    ("ranking_fase", "Classifica della fase in corso"),
     ("ranking_giornata", "Classifica dell'ultima giornata"),
     ("classifica_finale", "Podio finale dell'evento"),
     ("ranking_txt", "Classifica globale in testo, senza tag"),

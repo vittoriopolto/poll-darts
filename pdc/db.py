@@ -72,6 +72,14 @@ class Event:
 
 
 @dataclass
+class Phase:
+    id: int
+    event_id: int
+    name: str
+    sessions: int = 0  # giornate nella fase
+
+
+@dataclass
 class Session:
     id: int
     name: str
@@ -82,6 +90,7 @@ class Session:
     closed_at: datetime | None
     event_id: int | None = None
     nine_dart: int | None = None  # risposte giuste per il bonus 9 Dart (None = NINE_DART_DEFAULT)
+    phase_id: int | None = None   # fase dell'evento (1° turno, 2° turno, ...)
 
     @property
     def nine_dart_target(self) -> int:
@@ -249,12 +258,40 @@ class DB:
     async def set_nine_dart(self, session_id: int, target: int | None) -> None:
         await self.pool.execute("UPDATE sessions SET nine_dart = $2 WHERE id = $1", session_id, target)
 
+    # ---------- fasi ----------
+
+    _PH = ("SELECT p.id, p.event_id, p.name, (SELECT count(*) FROM sessions s WHERE s.phase_id = p.id) AS sessions "
+           "FROM phases p")
+
+    async def create_phase(self, event_id: int, name: str) -> int:
+        return await self.pool.fetchval(
+            "INSERT INTO phases (event_id, name) VALUES ($1, $2) RETURNING id", event_id, name)
+
+    async def get_phase(self, phase_id: int) -> Phase | None:
+        row = await self.pool.fetchrow(self._PH + " WHERE p.id = $1", phase_id)
+        return Phase(**dict(row)) if row else None
+
+    async def list_phases(self, event_id: int) -> list[Phase]:
+        return [Phase(**dict(r)) for r in await self.pool.fetch(self._PH + " WHERE p.event_id = $1 ORDER BY p.id",
+                                                                 event_id)]
+
+    async def current_phase(self, event_id: int) -> Phase | None:
+        """L'ultima fase aperta dell'evento: le nuove giornate vanno lì."""
+        row = await self.pool.fetchrow(self._PH + " WHERE p.event_id = $1 ORDER BY p.id DESC LIMIT 1", event_id)
+        return Phase(**dict(row)) if row else None
+
+    async def set_session_phase(self, session_id: int, phase_id: int | None) -> None:
+        await self.pool.execute("UPDATE sessions SET phase_id = $2 WHERE id = $1", session_id, phase_id)
+
     async def get_event(self, event_id: int) -> Event | None:
         row = await self.pool.fetchrow(self._EV + " WHERE id = $1", event_id)
         return Event(**dict(row)) if row else None
 
     async def set_session_event(self, session_id: int, event_id: int | None) -> None:
-        await self.pool.execute("UPDATE sessions SET event_id = $2 WHERE id = $1", session_id, event_id)
+        """Cambia evento: la giornata va nella fase corrente del nuovo evento (o in nessuna)."""
+        await self.pool.execute(
+            "UPDATE sessions SET event_id = $2, phase_id = (SELECT max(id) FROM phases WHERE event_id = $2) "
+            "WHERE id = $1", session_id, event_id)
 
     # ---------- sessioni ----------
 
@@ -263,7 +300,8 @@ class DB:
                              winner_poll: bool = False) -> int:
         async with self.pool.acquire() as con, con.transaction():
             sid = await con.fetchval(
-                "INSERT INTO sessions (name, starts_at, created_by, event_id) VALUES ($1, $2, $3, $4) RETURNING id",
+                "INSERT INTO sessions (name, starts_at, created_by, event_id, phase_id) VALUES ($1, $2, $3, $4, "
+                "(SELECT max(id) FROM phases WHERE event_id = $4)) RETURNING id",
                 name, starts_at, created_by, event_id,
             )
             await con.executemany(
@@ -293,7 +331,7 @@ class DB:
 
     async def get_session(self, session_id: int) -> Session | None:
         row = await self.pool.fetchrow(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions WHERE id = $1",
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions WHERE id = $1",
             session_id)
         return Session(**dict(row)) if row else None
 
@@ -301,13 +339,13 @@ class DB:
         """Ultime sessioni: per ID (creazione) o, con by_start, per orario di inizio (più recente prima)."""
         order = "starts_at DESC, id DESC" if by_start else "id DESC"
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
             f"FROM sessions ORDER BY {order} LIMIT $1", limit)
         return [Session(**dict(r)) for r in rows]
 
     async def latest_session_for_chat(self, chat_id: int) -> Session | None:
         row = await self.pool.fetchrow(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions "
             "WHERE chat_id = $1 ORDER BY launched_at DESC NULLS LAST, id DESC LIMIT 1", chat_id)
         return Session(**dict(row)) if row else None
 
@@ -413,7 +451,7 @@ class DB:
     async def sessions_to_close(self, now: datetime) -> list[Session]:
         """Sessioni lanciate, con sondaggi ancora aperti e orario di chiusura già passato."""
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions "
             "WHERE launched_at IS NOT NULL AND closed_at IS NULL AND starts_at - $2::interval <= $1",
             now, self.close_delta)
         return [Session(**dict(r)) for r in rows]
@@ -449,7 +487,7 @@ class DB:
 
     async def sessions_between(self, start: datetime, end: datetime) -> list[Session]:
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions "
             "WHERE starts_at BETWEEN $1 AND $2 ORDER BY starts_at, id", start, end)
         return [Session(**dict(r)) for r in rows]
 
@@ -515,14 +553,17 @@ class DB:
     # ---------- classifica ----------
 
     async def scores(self, *, session_id: int | None = None, chat_id: int | None = None,
-                     event_id: int | None = None) -> dict[int, scoring.Score]:
-        """Punti per utente (vedi scoring.py) nel perimetro: giornata, evento, gruppo o tutto."""
+                     event_id: int | None = None, phase_id: int | None = None) -> dict[int, scoring.Score]:
+        """Punti per utente (vedi scoring.py) nel perimetro: giornata, fase, evento, gruppo o tutto."""
         where = ("($1::int IS NULL OR s.id = $1) AND ($2::bigint IS NULL OR s.chat_id = $2) "
-                 "AND ($3::int IS NULL OR s.event_id = $3)")
-        args = (session_id, chat_id, event_id)
-        sessions = [scoring.SessionInfo(r["id"], r["rules"], r["nine_dart"]) for r in await self.pool.fetch(
-            "SELECT s.id, COALESCE(e.rules, $4) AS rules, s.nine_dart FROM sessions s "
-            "LEFT JOIN events e ON e.id = s.event_id WHERE " + where, *args, RULES_CLASSIC)]
+                 "AND ($3::int IS NULL OR s.event_id = $3) AND ($4::int IS NULL OR s.phase_id = $4)")
+        args = (session_id, chat_id, event_id, phase_id)
+        sessions = [scoring.SessionInfo(r["id"], r["rules"], r["nine_dart"], r["complete"])
+                    for r in await self.pool.fetch(
+            "SELECT s.id, COALESCE(e.rules, $5) AS rules, s.nine_dart, "
+            "EXISTS (SELECT 1 FROM matches x WHERE x.session_id = s.id) AND NOT EXISTS "
+            "(SELECT 1 FROM matches x WHERE x.session_id = s.id AND x.winner IS NULL) AS complete "
+            "FROM sessions s LEFT JOIN events e ON e.id = s.event_id WHERE " + where, *args, RULES_CLASSIC)]
         matches = [scoring.MatchInfo(r["id"], r["session_id"], r["winner"], r["multi"], r["kind"])
                    for r in await self.pool.fetch(
                        "SELECT m.id, m.session_id, m.winner, m.options IS NOT NULL AS multi, m.kind "
@@ -533,13 +574,13 @@ class DB:
         return scoring.compute(matches, sessions, votes, WINNER_POINTS)
 
     async def ranking(self, *, session_id: int | None = None, chat_id: int | None = None, tag: bool = True,
-                      event_id: int | None = None) -> list[RankRow]:
+                      event_id: int | None = None, phase_id: int | None = None) -> list[RankRow]:
         """Classifica di chi ha votato, dal più alto. Punti secondo il regolamento dell'evento (scoring.py).
 
         session_id -> solo quella giornata; event_id -> le giornate di quell'evento;
         chat_id -> tutte le giornate lanciate in quel gruppo; nessuno -> tutte.
         """
-        scores = await self.scores(session_id=session_id, chat_id=chat_id, event_id=event_id)
+        scores = await self.scores(session_id=session_id, chat_id=chat_id, event_id=event_id, phase_id=phase_id)
         if not scores:
             return []
         users = await self.pool.fetch(
@@ -556,15 +597,15 @@ class DB:
         return rows
 
     async def results_progress(self, *, session_id: int | None = None, chat_id: int | None = None,
-                               event_id: int | None = None) -> tuple[int, int]:
+                               event_id: int | None = None, phase_id: int | None = None) -> tuple[int, int]:
         """(partite con risultato, partite totali) nel perimetro della classifica."""
         row = await self.pool.fetchrow(
             """SELECT count(*) FILTER (WHERE m.winner IS NOT NULL) AS done, count(*) AS total
                FROM matches m JOIN sessions s ON s.id = m.session_id
                WHERE ($1::int IS NULL OR s.id = $1) AND ($2::bigint IS NULL OR s.chat_id = $2)
-                 AND ($3::int IS NULL OR s.event_id = $3)
+                 AND ($3::int IS NULL OR s.event_id = $3) AND ($4::int IS NULL OR s.phase_id = $4)
                  AND s.launched_at IS NOT NULL""",
-            session_id, chat_id, event_id)
+            session_id, chat_id, event_id, phase_id)
         return row["done"], row["total"]
 
     # ---------- feedback ----------

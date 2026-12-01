@@ -42,6 +42,7 @@ class SessionInfo:
     id: int
     rules: str = RULES_CLASSIC
     nine_dart: int | None = None  # None = NINE_DART_DEFAULT
+    complete: bool = False        # tutti i risultati inseriti: la giornata assegna le medaglie
 
     @property
     def nine_dart_target(self) -> int:
@@ -56,6 +57,7 @@ class Score:
     sensitivo: list[int] = field(default_factory=list)  # ID delle partite con bonus Sensitivo
     nine_dart: list[int] = field(default_factory=list)  # ID delle giornate con bonus 9 Dart
     by_session: dict[int, int] = field(default_factory=dict)  # punti per giornata
+    medals: list[int] = field(default_factory=lambda: [0, 0, 0])  # 🥇🥈🥉 vinte nelle giornate concluse
 
 
 def question_points(m: MatchInfo, rules: str, winner_points: int) -> int:
@@ -107,4 +109,16 @@ def compute(matches: list[MatchInfo], sessions: list[SessionInfo],
             sc.points += NINE_DART_POINTS
             sc.nine_dart.append(sid)
             sc.by_session[sid] = sc.by_session.get(sid, 0) + NINE_DART_POINTS
+
+    # Medaglie di giornata (solo regolamento a giornate, solo giornate con tutti i risultati):
+    # i primi 3 punteggi diversi; a pari punti stessa medaglia. Chi ha 0 punti non prende niente.
+    for s in sessions:
+        if s.rules != RULES_DAYS or not s.complete:
+            continue
+        top = sorted({sc.by_session[s.id] for sc in scores.values() if sc.by_session.get(s.id, 0) > 0},
+                     reverse=True)[:3]
+        for sc in scores.values():
+            p = sc.by_session.get(s.id, 0)
+            if p > 0 and p in top:
+                sc.medals[top.index(p)] += 1
     return dict(scores)

@@ -85,6 +85,12 @@ Ogni evento ha un regolamento (`/regole_evento [id] giornate|classico`). Gli eve
 - 🧙‍♂️ **Sensitivo** +2: indovini un vincitore votato da meno del 25% di chi ha votato quella partita
 - 🎯 **9 Dart** +5: almeno N risposte giuste nella giornata (N = 9, si cambia con `/nine_dart ID_giornata N`)
 
+**Fasi**: `/fase 1° turno` apre una fase nell'evento in corso e le giornate create da quel momento vanno lì
+(`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata). `/ranking_fase [id]`
+dà la classifica della fase. Nelle classifiche di fase ed evento accanto al nome ci sono le medaglie vinte nelle
+giornate concluse (tutti i risultati inseriti): podio = i primi 3 punteggi della giornata, a pari punti stessa medaglia.
+Fase: 🥇🥇🥈 ripetute; evento: 🥇4 🥈3 🥉5.
+
 Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (provvisoria finché mancano
 risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.
 

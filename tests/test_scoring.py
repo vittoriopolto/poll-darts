@@ -42,3 +42,15 @@ def test_nine_dart_per_giornata():
     assert sc[10].nine_dart == [1, 2]
     assert sc[10].points == 12 * 3 + 2 * 5
     assert sc[11].nine_dart == [] and sc[11].points == 8 * 3
+
+
+def test_medaglie_solo_giornate_concluse():
+    # giornata 1 conclusa: 10 e 11 a pari merito (oro), 12 argento, 13 bronzo, 14 niente (0 punti)
+    ms = [MatchInfo(1, 1, 1), MatchInfo(2, 1, 1), MatchInfo(3, 2, 1)]
+    v = (votes_for(1, {10: 1, 11: 1, 12: 1, 13: 2, 14: 2}) + votes_for(2, {10: 1, 11: 1, 12: 2, 13: 2, 14: 2})
+         + votes_for(3, {10: 1}))
+    sess = [SessionInfo(1, RULES_DAYS, complete=True), SessionInfo(2, RULES_DAYS, complete=False)]
+    sc = compute(ms, sess, v, 2)
+    assert sc[10].medals == [1, 0, 0] and sc[11].medals == [1, 0, 0]
+    assert sc[12].medals == [0, 1, 0]
+    assert sc[13].medals == [0, 0, 0] and sc[14].medals == [0, 0, 0]
