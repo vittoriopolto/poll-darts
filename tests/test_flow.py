@@ -1512,9 +1512,10 @@ async def scenario_extras():
     upd, edits = make_cb(f"ex:t:{m1.id}:avg")   # di nuovo: la toglie
     await h.cb_extras(upd, ctx)
     ms = await database.get_matches(sid)
-    assert [(m.position, m.label()) for m in ms] == [
-        (1, "Littler - Humphries"), (2, "🎯 Chiusura + alta: Littler - Humphries"),
-        (3, "Price - Smith"), (4, "💯 +180: Price - Smith"), (5, h.WINNER_LABEL)]
+    assert [m.label() for m in ms] == [
+        "Littler - Humphries", "🎯 Chiusura + alta: Littler - Humphries",
+        "Price - Smith", "💯 +180: Price - Smith", h.WINNER_LABEL]
+    assert [m.position for m in ms if not m.is_extra] == [1, 2, 3]
     assert ms[1].options == ["Littler", "Humphries", "Pareggio"]
 
     # lancio: copertina col regolamento a giornate, sondaggi in ordine
@@ -1549,13 +1550,18 @@ async def scenario_extras():
     # Littler (3) + chiusura pari (1) + Littler vince l'evento (2); Price perde, 180 sbagliato
     assert rows[5].points == 3 + 1 + h.WINNER_POINTS
     line = h.match_line((await database.get_matches(sid))[1])
-    assert line == "✓ 2. 🎯 Chiusura + alta: <b>Pareggio</b>"
-    assert h.match_line((await database.get_matches(sid))[3]) == "✓ 4. 💯 +180: <b>Smith</b>"
+    assert line == "🎯 Chiusura + alta: <b>Pareggio</b>"
+    assert h.match_line((await database.get_matches(sid))[3]) == "💯 +180: <b>Smith</b>"
+    upd, rep = make_update()
+    await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    assert ("✓ 1. <b>Littler</b> - Humphries\n      🎯 Chiusura + alta: <b>Pareggio</b>\n"
+            "✓ 2. Price - <b>Smith</b>\n      💯 +180: <b>Smith</b>\n✓ 3.") in rep[0]
 
     # eliminare la partita elimina anche la sua domanda extra e rinumera
     await database.delete_match(m1.id)
-    assert [(m.position, m.label()) for m in await database.get_matches(sid)][:2] == [
-        (1, "Price - Smith"), (2, "💯 +180: Price - Smith")]
+    assert [(m.position, m.label()) for m in await database.get_matches(sid)][:3:2] == [
+        (1, "Price - Smith"), (2, h.WINNER_LABEL)]
+    assert (await database.get_matches(sid))[1].label() == "💯 +180: Price - Smith"
     await database.close()
 
 

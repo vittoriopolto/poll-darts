@@ -348,7 +348,7 @@ class DB:
         opts = winner_options([(m.player1, m.player2) for m in matches if not m.options])
         if len(opts) < 2:
             return None, "few"
-        pos = max((m.position for m in matches), default=0) + 1
+        pos = max((m.position for m in matches if not m.is_extra), default=0) + 1
         mid = await self.pool.fetchval(
             "INSERT INTO matches (session_id, position, player1, player2, options) VALUES ($1, $2, $3, '', $4) "
             "RETURNING id", session_id, pos, WINNER_LABEL, opts[:10])
@@ -517,18 +517,24 @@ class DB:
 
     async def get_matches(self, session_id: int) -> list[Match]:
         rows = await self.pool.fetch(
-            f"SELECT {_MATCH_COLS} FROM matches WHERE session_id = $1 ORDER BY position", session_id)
+            f"SELECT {', '.join('m.' + c.strip() for c in _MATCH_COLS.split(','))} FROM matches m "
+            "LEFT JOIN matches p ON p.id = m.parent_id WHERE m.session_id = $1 "
+            "ORDER BY COALESCE(p.position, m.position), m.parent_id NULLS FIRST, m.kind, m.id", session_id)
         return [Match(**dict(r)) for r in rows]
 
+    # Le partite (e il sondaggio vincitore) hanno posizione 1..N; le domande extra non hanno un numero
+    # loro: posizione EXTRA_BASE + id (solo per l'unicità) e in get_matches stanno dopo la loro partita.
+    EXTRA_BASE = 1_000_000
+
     async def _renumber(self, con, session_id: int) -> None:
-        """Rimette in fila le posizioni: ogni domanda extra subito dopo la sua partita."""
+        """Rimette in fila 1..N le partite (dopo un'eliminazione). Le domande extra non si toccano."""
         await con.execute(
             """WITH o AS (
-                 SELECT m.id, row_number() OVER (ORDER BY COALESCE(p.position, m.position),
-                                                 m.parent_id NULLS FIRST, m.kind, m.id) AS rn
-                 FROM matches m LEFT JOIN matches p ON p.id = m.parent_id WHERE m.session_id = $1)
+                 SELECT id, row_number() OVER (ORDER BY position) AS rn FROM matches
+                 WHERE session_id = $1 AND parent_id IS NULL)
                UPDATE matches SET position = -o.rn FROM o WHERE matches.id = o.id""", session_id)
-        await con.execute("UPDATE matches SET position = -position WHERE session_id = $1", session_id)
+        await con.execute("UPDATE matches SET position = -position WHERE session_id = $1 AND position < 0",
+                          session_id)
 
     async def set_extra(self, match_id: int, kind: str, on: bool) -> str:
         """Aggiunge/toglie una domanda extra a una partita. Esito: 'added', 'removed', 'launched', 'noop'."""
@@ -540,12 +546,11 @@ class DB:
                                      match_id, kind)
             if on and cur is None:
                 opts = [m.player1, m.player2] + ([DRAW_LABEL] if EXTRA_KINDS[kind][3] else [])
-                pos = await con.fetchval("SELECT COALESCE(max(position), 0) + 1 FROM matches WHERE session_id = $1",
-                                         m.session_id)
-                await con.execute(
+                new_id = await con.fetchval(
                     "INSERT INTO matches (session_id, position, player1, player2, options, kind, parent_id) "
-                    "VALUES ($1, $2, $3, '', $4, $5, $6)",
-                    m.session_id, pos, EXTRA_KINDS[kind][1], opts, kind, match_id)
+                    "VALUES ($1, -1, $2, '', $3, $4, $5) RETURNING id",
+                    m.session_id, EXTRA_KINDS[kind][1], opts, kind, match_id)
+                await con.execute("UPDATE matches SET position = $2 WHERE id = $1", new_id, self.EXTRA_BASE + new_id)
                 result = "added"
             elif not on and cur is not None:
                 if cur["poll_id"]:
@@ -554,7 +559,6 @@ class DB:
                 result = "removed"
             else:
                 return "noop"
-            await self._renumber(con, m.session_id)
         return result
 
     async def get_match(self, match_id: int) -> Match | None:

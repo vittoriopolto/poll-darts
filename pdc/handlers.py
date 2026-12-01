@@ -401,7 +401,8 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         lines = [f"<b>#{s.id}</b> {escape(s.name)} – {fmt_dt(s.starts_at, c.tz)}",
                  f"    {state} · risultati {done}/{len(matches)}{ev}{search}"]
         for m in matches:
-            lines.append(f'    <a href="{_deep_link(ctx, f"rp_{m.id}")}">✏️{m.id}</a> {match_line(m)}')
+            indent = "          " if m.is_extra else "    "
+            lines.append(f'{indent}<a href="{_deep_link(ctx, f"rp_{m.id}")}">✏️{m.id}</a> {match_line(m)}')
         blocks.append("\n".join(lines))
     blocks.append("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
                   "(oppure <code>/risultato_partita ID</code>). "
@@ -414,7 +415,7 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
     d = db(ctx)
     ev = await d.get_event(s.event_id) if s.event_id else None
     matches = await d.get_matches(s.id)
-    lines = "\n".join(match_line(m) for m in matches) or "Nessuna partita."
+    lines = "\n".join(("      " if m.is_extra else "") + match_line(m) for m in matches) or "Nessuna partita."
     summary = await _day_summary(ctx, s, matches) if ev and ev.rules == scoring.RULES_DAYS else ""
     return (f"🏆 {escape(ev.name) if ev else 'Nessun evento'}\n"
             f"📁 {escape(s.name)}\n"
@@ -798,7 +799,7 @@ async def cmd_delete_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     if not matches:
         await reply(update, "Questa giornata non ha partite.")
         return
-    kb = [[InlineKeyboardButton(f"{m.position}. {m.label()}", callback_data=f"delm:{m.id}:ask")] for m in matches]
+    kb = [[InlineKeyboardButton(f"{_num(m)}{m.label()}", callback_data=f"delm:{m.id}:ask")] for m in matches]
     kb.append([NO_KB])
     await reply(update, f"Quale partita della giornata <b>#{sid} {escape(s.name)}</b> vuoi eliminare?",
                 reply_markup=InlineKeyboardMarkup(kb))
@@ -808,7 +809,7 @@ async def _confirm_match_delete(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m:
                                 edit=None) -> None:
     n_votes = await db(ctx).match_votes(m.id)
     poll = "\nIl suo sondaggio nel gruppo verrà chiuso." if (m.poll_message_id and not s.closed_at) else ""
-    text = (f"Eliminare la partita <b>{m.position}. {escape(m.label())}</b> (giornata #{s.id})?\n"
+    text = (f"Eliminare la partita <b>{_num(m)}{escape(m.label())}</b> (giornata #{s.id})?\n"
             f"Verranno cancellati i suoi {n_votes} voti e i punti relativi. Le partite successive vengono "
             f"rinumerate.{poll}")
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("🗑 Sì, elimina", callback_data=f"delm:{m.id}:yes"), NO_KB]])
@@ -1020,7 +1021,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             # lo stesso, e riprovare lo duplicherebbe.
             log.exception("send_poll fallito")
             timed_out = timed_out or isinstance(e, TimedOut)
-            failed.append(f"#{m.position} {m.label()}: {e}")
+            failed.append(f"{_num(m)}{m.label()}: {e}")
 
     if c.mute_mode != "chiusura" and prev_perms is not None:
         err = await unmute_group(ctx.bot, chat.id, prev_perms)
@@ -1262,18 +1263,23 @@ def _split_flag(name: str) -> tuple[str, str]:
     return "", name.strip()
 
 
+def _num(m: Match) -> str:
+    """'3. ' per partite e sondaggio vincitore; vuoto per le domande extra (non hanno un numero)."""
+    return "" if m.is_extra else f"{m.position}. "
+
+
 def match_line(m: Match) -> str:
     """Riga di una partita per /partite e /giornate (HTML).
 
     ✓ 1. <b>Menzies</b> 🏴 <b>3</b> - 2 🇦🇹 Suljovic   (giocata: vincitore e suo punteggio in grassetto)
     ○ 1. Menzies 🏴 - 🇦🇹 Suljovic                     (da giocare)
     """
-    if m.is_extra:  # da giocare: ○ 2. 💯 +180: Littler - Van Gerwen · con risultato: ✓ 2. 💯 +180: <b>Littler</b>
+    if m.is_extra:  # senza numero, va rientrata sotto la sua partita: 💯 +180 · 💯 +180: <b>Littler</b>
         if m.winner is None:
-            return f"○ {m.position}. {m.extra_title()}: {escape(m.options[0])} - {escape(m.options[1])}"
+            return m.extra_title()
         if m.winner == 0:
-            return f"🚫 {m.position}. {m.extra_title()}: annullata"
-        return f"✓ {m.position}. {m.extra_title()}: <b>{escape(m.option_name(m.winner))}</b>"
+            return f"{m.extra_title()}: annullata"
+        return f"{m.extra_title()}: <b>{escape(m.option_name(m.winner))}</b>"
     if m.options:
         names = [f"<b>{escape(o)}</b>" if m.winner == i else escape(o) for i, o in enumerate(m.options, 1)]
         icon = {None: "○", 0: "🚫"}.get(m.winner, "✓")
@@ -1314,8 +1320,13 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
                     after_position: int) -> None:
     d = db(ctx)
     matches = await d.get_matches(session_id)
-    if mode == "a":
-        nxt = next((m for m in matches if m.position > after_position), None)
+    if mode == "a":  # la successiva nell'ordine dell'elenco (le domande extra stanno dopo la loro partita)
+        pos = [m.position for m in matches]
+        if after_position in pos:
+            i = pos.index(after_position) + 1
+            nxt = matches[i] if i < len(matches) else None
+        else:
+            nxt = next((m for m in matches if m.position > after_position), None)
     else:
         nxt = next((m for m in matches if m.winner is None), None)
     if nxt is None:
@@ -1325,24 +1336,26 @@ async def _ask_next(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, session_id: in
                                                 f"/risultati_giornata {session_id}")
             return
         s = await d.get_session(session_id)
-        summary = "\n".join(f"{m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>" for m in matches)
+        summary = "\n".join(("      " if m.is_extra else f"{m.position}. ") + f"{escape(m.label())} → "
+                            f"<b>{escape(_winner_text(m))}</b>" for m in matches)
         kb = None
         if s and s.chat_id:
             kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Pubblica classifica nel gruppo",
                                                              callback_data=f"pub:{session_id}")]])
         await ctx.bot.send_message(
-            chat_id, f"🎯 Fatto! Tutte le {len(matches)} partite della giornata #{session_id} "
+            chat_id, f"🎯 Fatto! Tutte le {sum(not m.is_extra for m in matches)} partite della giornata #{session_id} "
                      f"hanno un risultato.\n\n{summary}", parse_mode=ParseMode.HTML, reply_markup=kb)
         return
     cur = "" if nxt.winner is None else f"\n(attuale: {escape(_winner_text(nxt))})"
     if nxt.is_extra:
         ask = EXTRA_KINDS[nxt.kind][2] if nxt.kind in EXTRA_KINDS else "Risposta giusta?"
         await ctx.bot.send_message(
-            chat_id, f"Domanda {nxt.position}/{len(matches)}\n<b>{escape(nxt.label())}</b>\n\n{escape(ask)}{cur}",
+            chat_id, f"Domanda extra\n<b>{escape(nxt.label())}</b>\n\n{escape(ask)}{cur}",
             parse_mode=ParseMode.HTML, reply_markup=_result_keyboard(nxt, mode))
         return
     msg = await ctx.bot.send_message(
-        chat_id, f"Partita {nxt.position}/{len(matches)}\n<b>{escape(nxt.label())}</b>\n\nChi ha vinto?{cur}"
+        chat_id, f"Partita {nxt.position}/{sum(not m.is_extra for m in matches)}\n<b>{escape(nxt.label())}</b>\n\n"
+                 f"Chi ha vinto?{cur}"
                  f"{'' if nxt.options else SCORE_HINT}", parse_mode=ParseMode.HTML,
         reply_markup=_result_keyboard(nxt, mode))
     if not nxt.options:
@@ -1384,7 +1397,7 @@ async def cmd_match_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     s = await db(ctx).get_session(m.session_id)
     cur = "" if m.winner is None else f"\n(attuale: {escape(_winner_text(m))})"
-    msg = await reply(update, f"📋 {escape(s.name) if s else ''} · partita {m.position}\n<b>{escape(m.label())}</b>\n\n"
+    msg = await reply(update, f"📋 {escape(s.name) if s else ''} · {'domanda extra' if m.is_extra else f'partita {m.position}'}\n<b>{escape(m.label())}</b>\n\n"
                               f"Chi ha vinto?{cur}{SCORE_HINT}", reply_markup=_result_keyboard(m, "s"))
     _await_score(ctx, m.id, "s", msg)
 
@@ -1407,7 +1420,7 @@ async def _result_saved(ctx: ContextTypes.DEFAULT_TYPE, q, m: Match, mode: str) 
     """Risultato completo: aggiorna il messaggio e, se serve, passa alla partita successiva."""
     if (ctx.user_data.get("score_for") or {}).get("match_id") == m.id:
         ctx.user_data.pop("score_for", None)
-    await q.edit_message_text(f"✅ {m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>",
+    await q.edit_message_text(f"✅ {_num(m)}{escape(m.label())} → <b>{escape(_winner_text(m))}</b>",
                               parse_mode=ParseMode.HTML)
     if mode != "s":
         await _ask_next(ctx, q.message.chat.id, m.session_id, mode, m.position)
@@ -1435,7 +1448,7 @@ async def cb_points(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if kind == "pw":
         wp = int(parts[4])
         await q.edit_message_text(
-            f"{m.position}. {escape(m.label())}\n🏆 <b>{escape(winner_name)}</b> {wp}\n\n"
+            f"{_num(m)}{escape(m.label())}\n🏆 <b>{escape(winner_name)}</b> {wp}\n\n"
             f"Punti di <b>{escape(loser_name)}</b>?", parse_mode=ParseMode.HTML,
             reply_markup=_points_kb(f"pl:{mode}:{mid}:{w}:{wp}", list(range(wp)), None))
         return
@@ -1483,7 +1496,7 @@ async def on_score_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     winner = 1 if s1 > s2 else 2
     await d.set_winner(m.id, winner, s1, s2)
     m.winner, m.score1, m.score2 = winner, s1, s2
-    done = f"✅ {m.position}. {escape(m.label())} → <b>{escape(_winner_text(m))}</b>"
+    done = f"✅ {_num(m)}{escape(m.label())} → <b>{escape(_winner_text(m))}</b>"
     chat_id = update.effective_chat.id
     if pending.get("message_id"):
         try:
@@ -1528,7 +1541,7 @@ async def cb_result(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     winner_name = m.player1 if w == 1 else m.player2
     await q.edit_message_text(
-        f"{m.position}. {escape(m.label())}\n🏆 <b>{escape(winner_name)}</b>\n\n"
+        f"{_num(m)}{escape(m.label())}\n🏆 <b>{escape(winner_name)}</b>\n\n"
         f"Punti di <b>{escape(winner_name)}</b>?", parse_mode=ParseMode.HTML,
         reply_markup=_points_kb(f"pw:{mode}:{m.id}:{w}", list(range(1, 10)), f"pw:{mode}:{m.id}:{w}:skip"))
 
