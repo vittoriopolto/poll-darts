@@ -194,7 +194,8 @@ HELP_ALL = (
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
-    "/mio_id – mostra il tuo ID Telegram"
+    "/mio_id – mostra il tuo ID Telegram\n"
+    "/ping – il bot risponde pong (utile per svegliarlo)"
 )
 
 
@@ -237,6 +238,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
     text = "🎯 <b>Bot sondaggi freccette</b>\n\n" + (HELP_ADMIN if is_admin(update, ctx) else "") + HELP_ALL
     await reply(update, text)
+
+
+async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/ping: risponde pong (serve anche a svegliare il bot su Render Free)."""
+    await reply(update, "🏓 pong")
 
 
 async def cmd_my_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3626,6 +3632,7 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_feedback_redo, pattern=r"^fbr:"))
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
+    app.add_handler(CommandHandler("ping", cmd_ping))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
@@ -3719,6 +3726,7 @@ BOT_COMMANDS_PRIVATE = [
     ("suggerimento", "Scrivi un suggerimento"),
     ("suggerimenti", "Suggerimenti ricevuti (admin)"),
     ("annulla", "Annulla la creazione in corso"),
+    ("ping", "Sveglia il bot (risponde pong)"),
 ]
 BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),

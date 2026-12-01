@@ -1561,3 +1561,9 @@ async def scenario_extras():
 
 def test_extras():
     asyncio.run(scenario_extras())
+
+
+def test_ping():
+    upd, rep = make_update()
+    asyncio.run(h.cmd_ping(upd, make_ctx(FakeBot(), None, None)))
+    assert rep == ["🏓 pong"]
