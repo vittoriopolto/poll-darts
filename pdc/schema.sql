@@ -143,3 +143,13 @@ ALTER TABLE events ALTER COLUMN rules SET DEFAULT 'giornate';
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS nine_dart SMALLINT;
 -- Domande extra collegate a una partita: '180', 'avg', 'checkout'. NULL = "chi vince".
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS kind TEXT;
+
+-- Aggiunto dopo: fasi di un evento (1° turno, 2° turno, ...). Le giornate nuove vanno nell'ultima fase dell'evento.
+CREATE TABLE IF NOT EXISTS phases (
+    id          SERIAL PRIMARY KEY,
+    event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS phase_id INTEGER REFERENCES phases(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS sessions_phase_idx ON sessions(phase_id);
