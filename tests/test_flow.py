@@ -1475,3 +1475,88 @@ async def scenario_phases():
 
 def test_phases():
     asyncio.run(scenario_phases())
+
+
+async def scenario_extras():
+    """Domande extra: ✏️ su una partita, sondaggi in ordine dopo la partita, risultato con pareggio, +1 punto."""
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    eid = await database.create_event("Mondiale", ADMIN)
+    start = datetime.now(TZ) + timedelta(hours=2)
+    sid = await database.create_session("G1", start, ADMIN, [("Littler", "Humphries"), ("Price", "Smith")],
+                                        event_id=eid, winner_poll=True)
+    m1, m2, _w = await database.get_matches(sid)
+    ctx = make_ctx(bot, cfg, database)
+
+    # /extra: elenco con un tasto per partita (non per il sondaggio vincitore)
+    upd, rep = make_update()
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_extras(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    assert "Domande extra ora: <b>0</b>" in rep[0]
+    buttons = [b.callback_data for row in markups[0].inline_keyboard for b in row]
+    assert buttons == [f"ex:m:{m1.id}", f"ex:m:{m2.id}", f"ex:ok:{sid}"]
+
+    upd, edits = make_cb(f"ex:t:{m2.id}:180")
+    await h.cb_extras(upd, ctx)
+    upd, edits = make_cb(f"ex:t:{m1.id}:checkout")
+    await h.cb_extras(upd, ctx)
+    upd, edits = make_cb(f"ex:t:{m1.id}:avg")
+    await h.cb_extras(upd, ctx)
+    upd, edits = make_cb(f"ex:t:{m1.id}:avg")   # di nuovo: la toglie
+    await h.cb_extras(upd, ctx)
+    ms = await database.get_matches(sid)
+    assert [(m.position, m.label()) for m in ms] == [
+        (1, "Littler - Humphries"), (2, "🎯 Chiusura + alta: Littler - Humphries"),
+        (3, "Price - Smith"), (4, "💯 +180: Price - Smith"), (5, h.WINNER_LABEL)]
+    assert ms[1].options == ["Littler", "Humphries", "Pareggio"]
+
+    # lancio: copertina col regolamento a giornate, sondaggi in ordine
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    cover = [c for c in bot.calls if c[0] == "photo"][-1][2]["caption"]
+    assert "+3 punti" in cover and "domanda extra <b>+1</b>" in cover and "9 Dart" in cover
+    polls = [c[1][1:3] for c in bot.calls if c[0] == "poll"]
+    assert polls[1] == ("🎯 Chi fa la chiusura più alta? Littler - Humphries", ["Littler", "Humphries", "Pareggio"])
+    assert polls[3] == ("💯 Chi fa più 180? Price - Smith", ["Price", "Smith", "Pareggio"])
+
+    # una volta lanciata, la domanda non si toglie
+    upd, edits = make_cb(f"ex:t:{m1.id}:checkout")
+    await h.cb_extras(upd, ctx)
+    assert any(m.kind == "checkout" for m in await database.get_matches(sid))
+
+    ms = await database.get_matches(sid)
+    early = start - timedelta(hours=1)
+    await database.upsert_user(5, "user5", "N", None)
+    for m, c in zip(ms, (1, 3, 1, 1, 1)):
+        await database.record_vote(m.poll_id, 5, c, early)
+
+    # risultati: la domanda extra ha i tasti dei giocatori + pareggio, niente punti
+    kb = h._result_keyboard(ms[1], "s")
+    assert [r[0].text for r in kb.inline_keyboard[:3]] == ["👉 Littler", "👉 Humphries", "🤝 Pareggio"]
+    for m, w in zip(ms, (1, 3, 2, 2, 1)):
+        upd, edits = make_cb(f"r:s:{m.id}:{w}")
+        await h.cb_result(upd, ctx)
+        if m.options:
+            assert "Punti" not in edits[-1]
+    rows = {r.user_id: r for r in await database.ranking(session_id=sid)}
+    # Littler (3) + chiusura pari (1) + Littler vince l'evento (2); Price perde, 180 sbagliato
+    assert rows[5].points == 3 + 1 + h.WINNER_POINTS
+    line = h.match_line((await database.get_matches(sid))[1])
+    assert line == "✓ 2. 🎯 Chiusura + alta: Littler - Humphries · <b>pareggio</b>"
+
+    # eliminare la partita elimina anche la sua domanda extra e rinumera
+    await database.delete_match(m1.id)
+    assert [(m.position, m.label()) for m in await database.get_matches(sid)][:2] == [
+        (1, "Price - Smith"), (2, "💯 +180: Price - Smith")]
+    await database.close()
+
+
+def test_extras():
+    asyncio.run(scenario_extras())

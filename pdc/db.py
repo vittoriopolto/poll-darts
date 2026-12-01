@@ -19,7 +19,16 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 WINNER_LABEL = "🏆 VINCE L'EVENTO"
 WINNER_POINTS = 2
 
-_MATCH_COLS = "id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, options, kind"
+_MATCH_COLS = ("id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, "
+               "options, kind, parent_id")
+
+# Domande extra collegate a una partita (+1 punto): tipo -> (emoji, nome breve, domanda del sondaggio, pareggio?)
+EXTRA_KINDS: dict[str, tuple[str, str, str, bool]] = {
+    "180": ("💯", "+180", "Chi fa più 180?", True),
+    "avg": ("📈", "AVG + alto", "Chi ha l'AVG più alto?", False),
+    "checkout": ("🎯", "Chiusura + alta", "Chi fa la chiusura più alta?", True),
+}
+DRAW_LABEL = "Pareggio"
 
 
 def winner_options(pairs: list[tuple[str, str]]) -> list[str]:
@@ -48,8 +57,24 @@ class Match:
     options: list[str] | None = None
     # Domanda extra collegata a una partita ("180", "avg", "checkout"). None = "chi vince".
     kind: str | None = None
+    parent_id: int | None = None  # partita a cui si riferisce la domanda extra
+
+    @property
+    def is_winner_poll(self) -> bool:
+        return bool(self.options) and not self.kind
+
+    @property
+    def is_extra(self) -> bool:
+        return bool(self.kind)
+
+    def extra_title(self) -> str:
+        """'💯 +180' per le domande extra."""
+        emoji, short, _, _ = EXTRA_KINDS.get(self.kind or "", ("❓", self.kind or "", "", False))
+        return f"{emoji} {short}"
 
     def label(self) -> str:
+        if self.is_extra:
+            return f"{self.extra_title()}: {self.options[0]} - {self.options[1]}"
         if self.options:
             return WINNER_LABEL
         return f"{self.player1} - {self.player2}"
@@ -318,9 +343,9 @@ class DB:
     async def add_winner_poll(self, session_id: int) -> tuple[Match | None, str]:
         """Aggiunge il sondaggio "VINCE L'EVENTO" a una sessione esistente (opzioni = i suoi giocatori)."""
         matches = await self.get_matches(session_id)
-        if any(m.options for m in matches):
+        if any(m.is_winner_poll for m in matches):
             return None, "exists"
-        opts = winner_options([(m.player1, m.player2) for m in matches])
+        opts = winner_options([(m.player1, m.player2) for m in matches if not m.options])
         if len(opts) < 2:
             return None, "few"
         pos = max((m.position for m in matches), default=0) + 1
@@ -393,11 +418,8 @@ class DB:
             row = await con.fetchrow("DELETE FROM matches WHERE id = $1 RETURNING session_id, position", match_id)
             if row is None:
                 return False
-            # due passaggi per non violare UNIQUE(session_id, position) durante la rinumerazione
-            await con.execute("UPDATE matches SET position = -position WHERE session_id = $1 AND position > $2",
-                              row["session_id"], row["position"])
-            await con.execute("UPDATE matches SET position = -position - 1 WHERE session_id = $1 AND position < 0",
-                              row["session_id"])
+            # le domande extra della partita se ne vanno con lei (ON DELETE CASCADE)
+            await self._renumber(con, row["session_id"])
         return True
 
     async def match_votes(self, match_id: int) -> int:
@@ -498,6 +520,43 @@ class DB:
             f"SELECT {_MATCH_COLS} FROM matches WHERE session_id = $1 ORDER BY position", session_id)
         return [Match(**dict(r)) for r in rows]
 
+    async def _renumber(self, con, session_id: int) -> None:
+        """Rimette in fila le posizioni: ogni domanda extra subito dopo la sua partita."""
+        await con.execute(
+            """WITH o AS (
+                 SELECT m.id, row_number() OVER (ORDER BY COALESCE(p.position, m.position),
+                                                 m.parent_id NULLS FIRST, m.kind, m.id) AS rn
+                 FROM matches m LEFT JOIN matches p ON p.id = m.parent_id WHERE m.session_id = $1)
+               UPDATE matches SET position = -o.rn FROM o WHERE matches.id = o.id""", session_id)
+        await con.execute("UPDATE matches SET position = -position WHERE session_id = $1", session_id)
+
+    async def set_extra(self, match_id: int, kind: str, on: bool) -> str:
+        """Aggiunge/toglie una domanda extra a una partita. Esito: 'added', 'removed', 'launched', 'noop'."""
+        m = await self.get_match(match_id)
+        if m is None or m.options or kind not in EXTRA_KINDS:
+            return "noop"
+        async with self.pool.acquire() as con, con.transaction():
+            cur = await con.fetchrow("SELECT id, poll_id FROM matches WHERE parent_id = $1 AND kind = $2",
+                                     match_id, kind)
+            if on and cur is None:
+                opts = [m.player1, m.player2] + ([DRAW_LABEL] if EXTRA_KINDS[kind][3] else [])
+                pos = await con.fetchval("SELECT COALESCE(max(position), 0) + 1 FROM matches WHERE session_id = $1",
+                                         m.session_id)
+                await con.execute(
+                    "INSERT INTO matches (session_id, position, player1, player2, options, kind, parent_id) "
+                    "VALUES ($1, $2, $3, '', $4, $5, $6)",
+                    m.session_id, pos, EXTRA_KINDS[kind][1], opts, kind, match_id)
+                result = "added"
+            elif not on and cur is not None:
+                if cur["poll_id"]:
+                    return "launched"
+                await con.execute("DELETE FROM matches WHERE id = $1", cur["id"])
+                result = "removed"
+            else:
+                return "noop"
+            await self._renumber(con, m.session_id)
+        return result
+
     async def get_match(self, match_id: int) -> Match | None:
         row = await self.pool.fetchrow(
             f"SELECT {_MATCH_COLS} FROM matches WHERE id = $1", match_id)
@@ -566,7 +625,7 @@ class DB:
             "FROM sessions s LEFT JOIN events e ON e.id = s.event_id WHERE " + where, *args, RULES_CLASSIC)]
         matches = [scoring.MatchInfo(r["id"], r["session_id"], r["winner"], r["multi"], r["kind"])
                    for r in await self.pool.fetch(
-                       "SELECT m.id, m.session_id, m.winner, m.options IS NOT NULL AS multi, m.kind "
+                       "SELECT m.id, m.session_id, m.winner, m.options IS NOT NULL AND m.kind IS NULL AS multi, m.kind "
                        "FROM matches m JOIN sessions s ON s.id = m.session_id WHERE " + where, *args)]
         votes = [(r["match_id"], r["user_id"], r["choice"]) for r in await self.pool.fetch(
             "SELECT v.match_id, v.user_id, v.choice FROM votes v JOIN matches m ON m.id = v.match_id "

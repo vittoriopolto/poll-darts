@@ -85,6 +85,12 @@ Ogni evento ha un regolamento (`/regole_evento [id] giornate|classico`). Gli eve
 - 🧙‍♂️ **Sensitivo** +2: indovini un vincitore votato da meno del 25% di chi ha votato quella partita
 - 🎯 **9 Dart** +5: almeno N risposte giuste nella giornata (N = 9, si cambia con `/nine_dart ID_giornata N`)
 
+**Domande extra**: prima di lanciare i sondaggi tocca ✏️ *Domande extra* (dopo `/crea_giornata`, sotto
+`/partite ID`, in `/giornate`, oppure `/extra ID`), scegli una partita e aggiungi 💯 +180, 📈 AVG + alto o
+🎯 Chiusura + alta (180 e chiusura hanno anche *Pareggio*). Ogni domanda diventa un sondaggio subito dopo la sua
+partita e vale +1; il risultato si dà con lo stesso giro di `/risultati_giornata` (tasti dei giocatori e 🤝 Pareggio).
+Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/delete_match`).
+
 **Fasi**: `/fase 1° turno` apre una fase nell'evento in corso e le giornate create da quel momento vanno lì
 (`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata). `/ranking_fase [id]`
 dà la classifica della fase. Nelle classifiche di fase ed evento accanto al nome ci sono le medaglie vinte nelle
