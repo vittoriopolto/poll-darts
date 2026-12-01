@@ -1262,11 +1262,12 @@ def match_line(m: Match) -> str:
     ✓ 1. <b>Menzies</b> 🏴 <b>3</b> - 2 🇦🇹 Suljovic   (giocata: vincitore e suo punteggio in grassetto)
     ○ 1. Menzies 🏴 - 🇦🇹 Suljovic                     (da giocare)
     """
-    if m.is_extra:  # ○ 2. 💯 +180: Littler - Van Gerwen (Pareggio in grassetto se finita pari)
-        names = [f"<b>{escape(o)}</b>" if m.winner == i else escape(o) for i, o in enumerate(m.options[:2], 1)]
-        icon = {None: "○", 0: "🚫"}.get(m.winner, "✓")
-        tail = " · <b>pareggio</b>" if m.winner == 3 else (" (annullata)" if m.winner == 0 else "")
-        return f"{icon} {m.position}. {m.extra_title()}: {names[0]} - {names[1]}{tail}"
+    if m.is_extra:  # da giocare: ○ 2. 💯 +180: Littler - Van Gerwen · con risultato: ✓ 2. 💯 +180: <b>Littler</b>
+        if m.winner is None:
+            return f"○ {m.position}. {m.extra_title()}: {escape(m.options[0])} - {escape(m.options[1])}"
+        if m.winner == 0:
+            return f"🚫 {m.position}. {m.extra_title()}: annullata"
+        return f"✓ {m.position}. {m.extra_title()}: <b>{escape(m.option_name(m.winner))}</b>"
     if m.options:
         names = [f"<b>{escape(o)}</b>" if m.winner == i else escape(o) for i, o in enumerate(m.options, 1)]
         icon = {None: "○", 0: "🚫"}.get(m.winner, "✓")

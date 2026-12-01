@@ -1549,7 +1549,8 @@ async def scenario_extras():
     # Littler (3) + chiusura pari (1) + Littler vince l'evento (2); Price perde, 180 sbagliato
     assert rows[5].points == 3 + 1 + h.WINNER_POINTS
     line = h.match_line((await database.get_matches(sid))[1])
-    assert line == "✓ 2. 🎯 Chiusura + alta: Littler - Humphries · <b>pareggio</b>"
+    assert line == "✓ 2. 🎯 Chiusura + alta: <b>Pareggio</b>"
+    assert h.match_line((await database.get_matches(sid))[3]) == "✓ 4. 💯 +180: <b>Smith</b>"
 
     # eliminare la partita elimina anche la sua domanda extra e rinumera
     await database.delete_match(m1.id)
