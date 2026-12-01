@@ -134,3 +134,12 @@ CREATE TABLE IF NOT EXISTS suggestions (
     text        TEXT NOT NULL,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Aggiunto dopo: regolamento a giornate (Mondiale 2026/27), vedi scoring.py.
+-- Gli eventi già esistenti restano "classico"; quelli creati da ora in poi sono "giornate".
+ALTER TABLE events ADD COLUMN IF NOT EXISTS rules TEXT NOT NULL DEFAULT 'classico';
+ALTER TABLE events ALTER COLUMN rules SET DEFAULT 'giornate';
+-- Risposte giuste nella giornata per il bonus 🎯 9 Dart (NULL = 9).
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS nine_dart SMALLINT;
+-- Domande extra collegate a una partita: '180', 'avg', 'checkout'. NULL = "chi vince".
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS kind TEXT;

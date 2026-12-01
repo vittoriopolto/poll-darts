@@ -9,6 +9,9 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import asyncpg
 
+from . import scoring
+from .scoring import NINE_DART_DEFAULT, RULES_CLASSIC
+
 SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 
 
@@ -16,7 +19,7 @@ SCHEMA = (Path(__file__).parent / "schema.sql").read_text()
 WINNER_LABEL = "🏆 VINCE L'EVENTO"
 WINNER_POINTS = 2
 
-_MATCH_COLS = "id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, options"
+_MATCH_COLS = "id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, options, kind"
 
 
 def winner_options(pairs: list[tuple[str, str]]) -> list[str]:
@@ -43,6 +46,8 @@ class Match:
     score2: int | None = None
     # Sondaggio "VINCE L'EVENTO": più opzioni (winner/choice = 1..N). None = partita normale a due.
     options: list[str] | None = None
+    # Domanda extra collegata a una partita ("180", "avg", "checkout"). None = "chi vince".
+    kind: str | None = None
 
     def label(self) -> str:
         if self.options:
@@ -63,6 +68,7 @@ class Event:
     created_by: int
     created_at: datetime
     ended_at: datetime | None
+    rules: str = RULES_CLASSIC  # regolamento punti (vedi scoring.py)
 
 
 @dataclass
@@ -75,6 +81,11 @@ class Session:
     launched_at: datetime | None
     closed_at: datetime | None
     event_id: int | None = None
+    nine_dart: int | None = None  # risposte giuste per il bonus 9 Dart (None = NINE_DART_DEFAULT)
+
+    @property
+    def nine_dart_target(self) -> int:
+        return self.nine_dart or NINE_DART_DEFAULT
 
 
 @dataclass
@@ -99,6 +110,8 @@ class RankRow:
     display: str
     points: int
     answered: int  # voti su partite che hanno già un risultato
+    correct: int = 0  # risposte giuste (con il regolamento classico coincide con i punti, salvo VINCE L'EVENTO)
+    score: scoring.Score | None = None  # dettaglio: bonus e punti per giornata
 
 
 def clean_dsn(dsn: str) -> str:
@@ -194,7 +207,7 @@ class DB:
 
     # ---------- eventi ----------
 
-    _EV = "SELECT id, name, created_by, created_at, ended_at FROM events"
+    _EV = "SELECT id, name, created_by, created_at, ended_at, rules FROM events"
 
     async def create_event(self, name: str, created_by: int) -> int:
         return await self.pool.fetchval(
@@ -224,11 +237,17 @@ class DB:
 
     async def list_events(self, limit: int = 10) -> list[tuple[Event, int]]:
         rows = await self.pool.fetch(
-            "SELECT e.id, e.name, e.created_by, e.created_at, e.ended_at, count(s.id) AS n "
+            "SELECT e.id, e.name, e.created_by, e.created_at, e.ended_at, e.rules, count(s.id) AS n "
             "FROM events e LEFT JOIN sessions s ON s.event_id = e.id GROUP BY e.id ORDER BY e.id DESC LIMIT $1",
             limit)
-        return [(Event(**{k: r[k] for k in ("id", "name", "created_by", "created_at", "ended_at")}), r["n"])
+        return [(Event(**{k: r[k] for k in ("id", "name", "created_by", "created_at", "ended_at", "rules")}), r["n"])
                 for r in rows]
+
+    async def set_event_rules(self, event_id: int, rules: str) -> None:
+        await self.pool.execute("UPDATE events SET rules = $2 WHERE id = $1", event_id, rules)
+
+    async def set_nine_dart(self, session_id: int, target: int | None) -> None:
+        await self.pool.execute("UPDATE sessions SET nine_dart = $2 WHERE id = $1", session_id, target)
 
     async def get_event(self, event_id: int) -> Event | None:
         row = await self.pool.fetchrow(self._EV + " WHERE id = $1", event_id)
@@ -274,7 +293,7 @@ class DB:
 
     async def get_session(self, session_id: int) -> Session | None:
         row = await self.pool.fetchrow(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id FROM sessions WHERE id = $1",
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions WHERE id = $1",
             session_id)
         return Session(**dict(row)) if row else None
 
@@ -282,13 +301,13 @@ class DB:
         """Ultime sessioni: per ID (creazione) o, con by_start, per orario di inizio (più recente prima)."""
         order = "starts_at DESC, id DESC" if by_start else "id DESC"
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart "
             f"FROM sessions ORDER BY {order} LIMIT $1", limit)
         return [Session(**dict(r)) for r in rows]
 
     async def latest_session_for_chat(self, chat_id: int) -> Session | None:
         row = await self.pool.fetchrow(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
             "WHERE chat_id = $1 ORDER BY launched_at DESC NULLS LAST, id DESC LIMIT 1", chat_id)
         return Session(**dict(row)) if row else None
 
@@ -394,7 +413,7 @@ class DB:
     async def sessions_to_close(self, now: datetime) -> list[Session]:
         """Sessioni lanciate, con sondaggi ancora aperti e orario di chiusura già passato."""
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
             "WHERE launched_at IS NOT NULL AND closed_at IS NULL AND starts_at - $2::interval <= $1",
             now, self.close_delta)
         return [Session(**dict(r)) for r in rows]
@@ -415,7 +434,7 @@ class DB:
         rows = await self.pool.fetch(
             "SELECT m.id, m.session_id, m.position, m.player1, m.player2, m.poll_id, m.poll_message_id, m.winner, "
             "m.score1, m.score2 FROM matches m JOIN sessions s ON s.id = m.session_id "
-            "WHERE s.event_id = $1 AND m.options IS NULL ORDER BY s.starts_at, m.position", event_id)
+            "WHERE s.event_id = $1 AND m.options IS NULL AND m.kind IS NULL ORDER BY s.starts_at, m.position", event_id)
         return [Match(**dict(r)) for r in rows]
 
     async def known_player_names(self, limit: int = 3000) -> list[str]:
@@ -430,7 +449,7 @@ class DB:
 
     async def sessions_between(self, start: datetime, end: datetime) -> list[Session]:
         rows = await self.pool.fetch(
-            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id FROM sessions "
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart FROM sessions "
             "WHERE starts_at BETWEEN $1 AND $2 ORDER BY starts_at, id", start, end)
         return [Session(**dict(r)) for r in rows]
 
@@ -495,30 +514,46 @@ class DB:
 
     # ---------- classifica ----------
 
+    async def scores(self, *, session_id: int | None = None, chat_id: int | None = None,
+                     event_id: int | None = None) -> dict[int, scoring.Score]:
+        """Punti per utente (vedi scoring.py) nel perimetro: giornata, evento, gruppo o tutto."""
+        where = ("($1::int IS NULL OR s.id = $1) AND ($2::bigint IS NULL OR s.chat_id = $2) "
+                 "AND ($3::int IS NULL OR s.event_id = $3)")
+        args = (session_id, chat_id, event_id)
+        sessions = [scoring.SessionInfo(r["id"], r["rules"], r["nine_dart"]) for r in await self.pool.fetch(
+            "SELECT s.id, COALESCE(e.rules, $4) AS rules, s.nine_dart FROM sessions s "
+            "LEFT JOIN events e ON e.id = s.event_id WHERE " + where, *args, RULES_CLASSIC)]
+        matches = [scoring.MatchInfo(r["id"], r["session_id"], r["winner"], r["multi"], r["kind"])
+                   for r in await self.pool.fetch(
+                       "SELECT m.id, m.session_id, m.winner, m.options IS NOT NULL AS multi, m.kind "
+                       "FROM matches m JOIN sessions s ON s.id = m.session_id WHERE " + where, *args)]
+        votes = [(r["match_id"], r["user_id"], r["choice"]) for r in await self.pool.fetch(
+            "SELECT v.match_id, v.user_id, v.choice FROM votes v JOIN matches m ON m.id = v.match_id "
+            "JOIN sessions s ON s.id = m.session_id WHERE " + where, *args)]
+        return scoring.compute(matches, sessions, votes, WINNER_POINTS)
+
     async def ranking(self, *, session_id: int | None = None, chat_id: int | None = None, tag: bool = True,
                       event_id: int | None = None) -> list[RankRow]:
-        """Classifica: +1 per ogni voto uguale al vincitore (+WINNER_POINTS per il sondaggio "VINCE L'EVENTO").
+        """Classifica di chi ha votato, dal più alto. Punti secondo il regolamento dell'evento (scoring.py).
 
-        session_id -> solo quella sessione; event_id -> le sessioni di quell'evento;
-        chat_id -> tutte le sessioni lanciate in quel gruppo; nessuno -> tutte le sessioni.
+        session_id -> solo quella giornata; event_id -> le giornate di quell'evento;
+        chat_id -> tutte le giornate lanciate in quel gruppo; nessuno -> tutte.
         """
-        rows = await self.pool.fetch(
-            """SELECT u.user_id, u.username, u.first_name, u.last_name, u.tag_enabled,
-                      COALESCE(sum(CASE WHEN m.options IS NULL THEN 1 ELSE $4::int END)
-                               FILTER (WHERE m.winner IS NOT NULL AND v.choice = m.winner), 0) AS points,
-                      count(*) FILTER (WHERE m.winner >= 1) AS answered
-               FROM votes v
-               JOIN matches m  ON m.id = v.match_id
-               JOIN sessions s ON s.id = m.session_id
-               JOIN users u    ON u.user_id = v.user_id
-               WHERE ($1::int IS NULL OR s.id = $1) AND ($2::bigint IS NULL OR s.chat_id = $2)
-                 AND ($3::int IS NULL OR s.event_id = $3)
-               GROUP BY u.user_id
-               ORDER BY points DESC, lower(COALESCE(u.username, u.first_name, ''))""",
-            session_id, chat_id, event_id, WINNER_POINTS)
-        return [RankRow(r["user_id"], display_name(r["username"], r["first_name"], r["last_name"],
-                                                   tag and r["tag_enabled"]),
-                        r["points"], r["answered"]) for r in rows]
+        scores = await self.scores(session_id=session_id, chat_id=chat_id, event_id=event_id)
+        if not scores:
+            return []
+        users = await self.pool.fetch(
+            "SELECT user_id, username, first_name, last_name, tag_enabled FROM users WHERE user_id = ANY($1)",
+            list(scores))
+        rows = []
+        for u in users:
+            sc = scores[u["user_id"]]
+            rows.append(RankRow(u["user_id"], display_name(u["username"], u["first_name"], u["last_name"],
+                                                           tag and u["tag_enabled"]),
+                                sc.points, sc.answered, sc.correct, sc))
+        sort_key = {u["user_id"]: (u["username"] or u["first_name"] or "").lower() for u in users}
+        rows.sort(key=lambda r: (-r.points, sort_key[r.user_id]))
+        return rows
 
     async def results_progress(self, *, session_id: int | None = None, chat_id: int | None = None,
                                event_id: int | None = None) -> tuple[int, int]:
