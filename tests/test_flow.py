@@ -118,7 +118,7 @@ def vote(poll_id, user_id, option_ids):
 async def scenario():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
 
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
@@ -692,7 +692,7 @@ async def scenario_lookup(monkeypatch):
     import asyncpg
     from pdc import livescore
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -783,7 +783,7 @@ def test_lookup_flow(monkeypatch):
 async def scenario_bracket():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -888,7 +888,7 @@ async def scenario_shots(monkeypatch):
     from pdc import ocr
     from pdc.ocr import ShotMatch
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1050,7 +1050,7 @@ async def scenario_session_time():
     """/orario_giornata: giornata creata col giorno sbagliato (chiusura domani) corretta a partite iniziate."""
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1101,7 +1101,7 @@ def test_session_time():
 async def scenario_winner():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1172,7 +1172,7 @@ def test_winner_flow():
 async def scenario_final():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1228,7 +1228,7 @@ def test_final_ranking_flow():
 async def scenario_suggestions():
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1343,7 +1343,7 @@ async def scenario_days():
     """Regolamento a giornate: punti 3, Sensitivo, 9 Dart con soglia per giornata, TOP 3 in /partite."""
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1415,7 +1415,7 @@ async def scenario_phases():
     """Fasi: /fase, giornate assegnate alla fase corrente, classifica di fase ed evento con le medaglie."""
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1481,7 +1481,7 @@ async def scenario_extras():
     """Domande extra: ✏️ su una partita, sondaggi in ordine dopo la partita, risultato con pareggio, +1 punto."""
     import asyncpg
     con = await asyncpg.connect(DSN)
-    await con.execute("DROP TABLE IF EXISTS phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
     await con.close()
     cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
                  port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
@@ -1573,3 +1573,27 @@ def test_ping():
     upd, rep = make_update()
     asyncio.run(h.cmd_ping(upd, make_ctx(FakeBot(), None, None)))
     assert rep == ["🏓 pong"]
+
+
+async def scenario_theme():
+    import asyncpg
+    from pdc import images
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings CASCADE")
+    await con.close()
+    database = await DB.connect(DSN, 5)
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    upd, rep = make_update()
+    await h.cmd_theme(upd, make_ctx(FakeBot(), cfg, database, ["mondiale"]))
+    assert "<b>mondiale</b>" in rep[0] and images.RED == images.THEMES["mondiale"]["RED"]
+    assert await database.get_setting("theme") == "mondiale"
+    png = images.ranking_image("T", "s", [(1, "A", 10, 4, 3, [2, 1, 0]), (2, "B", 5, 4, 2, None)])
+    assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    await h.cmd_theme(upd, make_ctx(FakeBot(), cfg, database, ["classico"]))
+    assert images.RED == images.THEMES["classico"]["RED"]
+    await database.close()
+
+
+def test_theme():
+    asyncio.run(scenario_theme())

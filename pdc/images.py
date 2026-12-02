@@ -15,16 +15,46 @@ LOGO = ASSETS / "logo.jpg"
 # Se esiste assets/cover.png (o .jpg) viene usata quella al posto della copertina generata.
 CUSTOM_COVERS = [ASSETS / "cover.png", ASSETS / "cover.jpg"]
 
-# Palette presa dal logo: nero, rosso "180", blu del bagliore, bianco, beige del bersaglio, verde dei settori.
-BG = (8, 8, 10)
-PANEL = (20, 20, 24)
-PANEL_ALT = (28, 28, 33)
-RED = (235, 22, 15)
-BLUE = (30, 75, 235)
+# Temi. "classico" = palette del logo: nero, rosso "180", blu del bagliore, beige del bersaglio.
+# "mondiale" = verde/giallo come il tabellone del Mondiale. I nomi restano quelli del classico:
+# RED = accento principale (barre, titolo, tasti, 1° posto), BLUE = secondo accento (2° posto).
+THEMES: dict[str, dict[str, tuple[int, int, int]]] = {
+    "classico": {
+        "BG": (8, 8, 10), "PANEL": (20, 20, 24), "PANEL_ALT": (28, 28, 33),
+        "RED": (235, 22, 15), "BLUE": (30, 75, 235), "CREAM": (230, 215, 180), "MUTED": (150, 150, 160),
+        "LIGHT2": (120, 150, 255),  # secondo accento leggibile su fondo scuro
+        "GLOW1": (120, 10, 6), "GLOW2": (10, 30, 120),
+    },
+    "mondiale": {
+        "BG": (6, 14, 8), "PANEL": (18, 28, 20), "PANEL_ALT": (25, 37, 27),
+        "RED": (255, 236, 0), "BLUE": (60, 170, 60), "CREAM": (235, 240, 200), "MUTED": (150, 165, 150),
+        "LIGHT2": (110, 205, 110),
+        "GLOW1": (20, 90, 25), "GLOW2": (95, 85, 0),
+    },
+}
+THEME = "classico"
+BG = PANEL = PANEL_ALT = RED = BLUE = CREAM = MUTED = LIGHT2 = GLOW1 = GLOW2 = (0, 0, 0)
 WHITE = (245, 245, 245)
-CREAM = (230, 215, 180)
 GREEN = (30, 150, 60)
-MUTED = (150, 150, 160)
+
+
+def set_theme(name: str) -> str:
+    """Cambia i colori di tutte le immagini. Ritorna il tema attivo (sconosciuto = classico)."""
+    global THEME
+    THEME = name if name in THEMES else "classico"
+    globals().update(THEMES[THEME])
+    return THEME
+
+
+set_theme("classico")
+
+
+def _on(col: tuple[int, int, int]) -> tuple[int, int, int]:
+    """Colore del testo sopra un colore pieno: scuro sui colori chiari (giallo, beige), bianco sugli altri."""
+    r, g, b = col
+    return BG if 0.299 * r + 0.587 * g + 0.114 * b > 150 else WHITE
+
+MEDAL_COLORS = ((240, 195, 40), (195, 200, 210), (200, 125, 60))  # oro, argento, bronzo
 
 
 def _font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
@@ -64,8 +94,8 @@ def _background(w: int, h: int) -> Image.Image:
     glow = Image.new("RGB", (w, h), BG)
     g = ImageDraw.Draw(glow)
     r = int(max(w, h) * 0.45)
-    g.ellipse((-r, h // 2 - r, r, h // 2 + r), fill=(120, 10, 6))
-    g.ellipse((w - r, h // 2 - r, w + r, h // 2 + r), fill=(10, 30, 120))
+    g.ellipse((-r, h // 2 - r, r, h // 2 + r), fill=GLOW1)
+    g.ellipse((w - r, h // 2 - r, w + r, h // 2 + r), fill=GLOW2)
     glow = glow.filter(ImageFilter.GaussianBlur(radius=max(w, h) // 6))
     return Image.blend(img, glow, 0.85)
 
@@ -120,14 +150,15 @@ def cover_image(title: str, session_name: str, lines: list[str]) -> bytes:
     label = "VOTA QUI SOTTO ↓"
     tw = d.textlength(label, font=tag)
     d.rounded_rectangle((tx, 540, tx + tw + 50, 600), radius=12, fill=RED)
-    d.text((tx + 25, 553), label, font=tag, fill=WHITE)
+    d.text((tx + 25, 553), label, font=tag, fill=_on(RED))
     return _png(img)
 
 
 def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int]], footer: str = "") -> bytes:
-    """rows: (posizione, nome, punti, partite con risultato votate[, risposte giuste]).
+    """rows: (posizione, nome, punti, partite con risultato votate[, risposte giuste[, medaglie]]).
 
-    La % è risposte giuste / votate (senza il 5° valore si usano i punti, come una volta)."""
+    La % è risposte giuste / votate (senza il 5° valore si usano i punti, come una volta).
+    medaglie = [ori, argenti, bronzi] dei podi di giornata: dischetti col numero accanto al nome."""
     W = 1000
     head_h, row_h, foot_h = 225, 64, 70
     n = max(len(rows), 1)
@@ -150,6 +181,7 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
         d.text((50, head_h + 14), "Nessun voto ancora.", font=_font(30), fill=MUTED)
     for i, (pos, name, pts, answered, *rest) in enumerate(rows):
         right = rest[0] if rest else pts
+        medals = rest[1] if len(rest) > 1 and rest[1] else [0, 0, 0]
         y = head_h + i * row_h
         d.rectangle((30, y + 4, W - 30, y + row_h - 4), fill=PANEL if i % 2 == 0 else PANEL_ALT)
         col = podium.get(pos)
@@ -158,10 +190,23 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
             d.ellipse((48, y + 12, 88, y + 52), fill=col)
             ptxt = str(pos)
             pw = d.textlength(ptxt, font=pos_f)
-            d.text((68 - pw / 2, y + 16), ptxt, font=pos_f, fill=BG if col == CREAM else WHITE)
+            d.text((68 - pw / 2, y + 16), ptxt, font=pos_f, fill=_on(col))
         else:
             d.text((52, y + 16), f"{pos}.", font=pos_f, fill=MUTED)
-        d.text((115, y + 13), _fit(d, name, name_f, W - 490), font=name_f, fill=WHITE)
+        # medaglie a destra del nome, allineate prima della colonna PUNTI
+        mx = W - 360
+        md_f = _font(20, True)
+        for n, mcol in reversed(list(zip(medals, MEDAL_COLORS))):
+            if not n:
+                continue
+            label = str(n)
+            lw = d.textlength(label, font=md_f)
+            mx -= 34
+            d.ellipse((mx, y + 16, mx + 32, y + 48), fill=mcol)
+            d.ellipse((mx + 3, y + 19, mx + 29, y + 45), outline=tuple(max(0, c - 60) for c in mcol), width=2)
+            d.text((mx + 16 - lw / 2, y + 20), label, font=md_f, fill=(25, 20, 10))
+            mx -= 4
+        d.text((115, y + 13), _fit(d, name, name_f, min(W - 490, mx - 125)), font=name_f, fill=WHITE)
         ps = str(pts)
         pw = d.textlength(ps, font=pts_f)
         d.text((W - 300 - pw / 2, y + 10), ps, font=pts_f, fill=col or WHITE)
@@ -200,10 +245,10 @@ def feedback_image(title: str) -> bytes:
     tw = d.textlength(label, font=tag)
     y0, y1 = 300, 364
     d.rounded_rectangle((tx, y0, tx + tw + 130, y1), radius=14, fill=RED)
-    d.text((tx + 28, y0 + 14), label, font=tag, fill=WHITE)
+    d.text((tx + 28, y0 + 14), label, font=tag, fill=_on(RED))
     ax = tx + tw + 78
-    d.rectangle((ax - 7, y0 + 12, ax + 7, y0 + 34), fill=WHITE)
-    d.polygon([(ax - 20, y0 + 32), (ax + 20, y0 + 32), (ax, y0 + 54)], fill=WHITE)
+    d.rectangle((ax - 7, y0 + 12, ax + 7, y0 + 34), fill=_on(RED))
+    d.polygon([(ax - 20, y0 + 32), (ax + 20, y0 + 32), (ax, y0 + 54)], fill=_on(RED))
     return _png(img)
 
 
@@ -343,7 +388,7 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
             x, w = col_x(side, r)
             lab = names[r]
             d.text((x + (w - d.textlength(lab, font=lf)) / 2, TOP - 50), lab, font=lf,
-                   fill=RED if side == 0 else (120, 150, 255))
+                   fill=RED if side == 0 else LIGHT2)
 
     line_c = (70, 70, 80)
 
@@ -491,7 +536,7 @@ def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]]
         num = f"{idx + 1}°"
         nw = d.textlength(num, font=nf)
         d.text((x0 + (bw - nw) / 2, top + (bh - (96 if idx == 0 else 76)) / 2 - 12), num, font=nf,
-               fill=BG if col == CREAM else WHITE)
+               fill=_on(col))
         people = steps[idx] if idx < len(steps) else []
         if not people:
             continue
@@ -500,7 +545,7 @@ def podium_image(event_name: str, dates: str, steps: list[list[tuple[str, int]]]
         pf = _font(26, True)
         pl = f"{pts} punt{'o' if pts == 1 else 'i'}"
         y = top - 42
-        d.text((x0 + (bw - d.textlength(pl, font=pf)) / 2, y), pl, font=pf, fill=col if col != BLUE else (120, 150, 255))
+        d.text((x0 + (bw - d.textlength(pl, font=pf)) / 2, y), pl, font=pf, fill=col if col != BLUE else LIGHT2)
         shown = people[:4]
         extra = len(people) - len(shown)
         if extra:
@@ -589,14 +634,14 @@ def about_image() -> bytes:
     bx = (W - tw - 130) / 2
     by0, by1 = 860, 945
     d.rounded_rectangle((bx, by0, bx + tw + 130, by1), radius=18, fill=RED)
-    d.text((bx + 30, by0 + 20), label, font=tag, fill=WHITE)
+    d.text((bx + 30, by0 + 20), label, font=tag, fill=_on(RED))
     ax = bx + tw + 80
-    d.rectangle((ax - 8, by0 + 16, ax + 8, by0 + 44), fill=WHITE)
-    d.polygon([(ax - 24, by0 + 42), (ax + 24, by0 + 42), (ax, by0 + 70)], fill=WHITE)
+    d.rectangle((ax - 8, by0 + 16, ax + 8, by0 + 44), fill=_on(RED))
+    d.polygon([(ax - 24, by0 + 42), (ax + 24, by0 + 42), (ax, by0 + 70)], fill=_on(RED))
     note = "le risposte servono solo per le statistiche del gruppo"
     nf = _font(22)
     d.text((W / 2 - d.textlength(note, font=nf) / 2, 980), note, font=nf, fill=MUTED)
     return _png(img)
 
 
-__all__ = ["cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "chunks"]
+__all__ = ["set_theme", "THEMES", "cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "chunks"]

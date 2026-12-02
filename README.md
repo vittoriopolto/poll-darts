@@ -100,6 +100,13 @@ Fase: 🥇🥇🥈 ripetute; evento: 🥇4 🥈3 🥉5.
 Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (provvisoria finché mancano
 risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.
 
+## Tema delle immagini
+
+`/tema mondiale` mette tutte le immagini (copertina, classifiche, podio, tabellone, consigli, quanti siamo) in
+verde/giallo come il tabellone del Mondiale; `/tema classico` torna al rosso/blu del logo. La scelta resta salvata.
+Nelle classifiche di fase ed evento l'immagine mostra le medaglie dei podi di giornata (dischetti oro/argento/bronzo
+col numero).
+
 ## Come funziona Telegram (cose importanti)
 
 - **I voti arrivano a ogni click**, non a fine sondaggio: il bot riceve un update `poll_answer` ogni
