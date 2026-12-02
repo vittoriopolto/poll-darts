@@ -137,6 +137,7 @@ HELP_ADMIN = (
     "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
     "senza nome elenca le fasi\n"
     "/giornata_fase <i>id_giornata</i> <i>id_fase</i>|nessuna – sposta una giornata in un'altra fase\n"
+    "/tema mondiale|classico – colori di tutte le immagini (verde/giallo per il Mondiale, rosso/blu del logo)\n"
     "/regole_evento [<i>id</i>] giornate|classico – regolamento punti dell'evento (nuovi eventi: giornate)\n"
     "/nine_dart <i>id_giornata</i> <i>N</i> – risposte giuste per il bonus 🎯 9 Dart in quella giornata (di base 9)\n"
     "/giornata_evento <i>id_giornata</i> <i>id_evento</i>|nessuno – sposta una giornata\n"
@@ -238,6 +239,21 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
     text = "🎯 <b>Bot sondaggi freccette</b>\n\n" + (HELP_ADMIN if is_admin(update, ctx) else "") + HELP_ALL
     await reply(update, text)
+
+
+async def cmd_theme(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/tema [mondiale|classico]: colori di tutte le immagini (copertina, classifiche, podio, tabellone...)."""
+    if not is_admin(update, ctx):
+        return
+    arg = (ctx.args[0].lower() if ctx.args else "")
+    if arg in images.THEMES:
+        images.set_theme(arg)
+        await db(ctx).set_setting("theme", arg)
+        await reply(update, f"🎨 Tema immagini: <b>{arg}</b>. Vale da subito per tutte le immagini nuove.")
+        return
+    await reply(update, f"🎨 Tema immagini attuale: <b>{images.THEME}</b>\n"
+                        f"Per cambiarlo: <code>/tema mondiale</code> (verde/giallo) oppure <code>/tema classico</code> "
+                        f"(rosso/blu del logo).")
 
 
 async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2334,14 +2350,15 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         done, total = await d.results_progress(chat_id=scope_chat)
         title, subtitle = "Classifica globale", f"Tutti gli eventi · risultati {done}/{total}"
     pos = competition_positions([r.points for r in rows])
-    table = [(p, r.display, r.points, r.answered, r.correct) for p, r in zip(pos, rows)]
+    table = [(p, r.display, r.points, r.answered, r.correct,
+              (r.score.medals if r.score and medal_mode is not None else None)) for p, r in zip(pos, rows)]
     medals = ([medals_text(r.score.medals if r.score else None, medal_mode) for r in rows]
               if medal_mode is not None else [""] * len(rows))
     footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n\n"
 
     async def send_text(intro: str = head) -> None:
-        lines = [_rank_line(*row) + (f"   {m}" if m else "") for row, m in zip(table, medals)] \
+        lines = [_rank_line(*row[:5]) + (f"   {m}" if m else "") for row, m in zip(table, medals)] \
             or ["Nessun voto ancora."]
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
@@ -3646,6 +3663,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler("ping", cmd_ping))
+    app.add_handler(CommandHandler("tema", cmd_theme))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
@@ -3714,6 +3732,7 @@ BOT_COMMANDS_PRIVATE = [
     ("extra", "Domande extra di una giornata: /extra id"),
     ("fase", "Apri una fase: /fase 1° turno (senza nome: elenco)"),
     ("giornata_fase", "Sposta giornata: /giornata_fase id id_fase"),
+    ("tema", "Colori immagini: /tema mondiale|classico"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("crea_giornata", "Crea una giornata di sondaggi"),

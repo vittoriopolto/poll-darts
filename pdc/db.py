@@ -277,6 +277,14 @@ class DB:
         return [(Event(**{k: r[k] for k in ("id", "name", "created_by", "created_at", "ended_at", "rules")}), r["n"])
                 for r in rows]
 
+    async def get_setting(self, key: str) -> str | None:
+        return await self.pool.fetchval("SELECT value FROM bot_settings WHERE key = $1", key)
+
+    async def set_setting(self, key: str, value: str) -> None:
+        await self.pool.execute(
+            "INSERT INTO bot_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2",
+            key, value)
+
     async def set_event_rules(self, event_id: int, rules: str) -> None:
         await self.pool.execute("UPDATE events SET rules = $2 WHERE id = $1", event_id, rules)
 

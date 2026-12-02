@@ -156,3 +156,9 @@ CREATE INDEX IF NOT EXISTS sessions_phase_idx ON sessions(phase_id);
 
 -- Aggiunto dopo: domanda extra (kind) collegata alla sua partita. Opzioni: i due giocatori (+ Pareggio).
 ALTER TABLE matches ADD COLUMN IF NOT EXISTS parent_id INTEGER REFERENCES matches(id) ON DELETE CASCADE;
+
+-- Aggiunto dopo: impostazioni del bot modificabili da comando (es. tema delle immagini con /tema).
+CREATE TABLE IF NOT EXISTS bot_settings (
+    key     TEXT PRIMARY KEY,
+    value   TEXT NOT NULL
+);
