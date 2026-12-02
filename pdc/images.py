@@ -12,6 +12,8 @@ FONT_REG = ASSETS / "fonts" / "DejaVuSans.ttf"
 FONT_BOLD = ASSETS / "fonts" / "DejaVuSans-Bold.ttf"
 FONT_TITLE = ASSETS / "fonts" / "LiberationSans-BoldItalic.ttf"  # corsivo grassetto come la scritta del logo
 LOGO = ASSETS / "logo.jpg"
+# logo per tema (se manca si usa quello classico). logo-mondiale.jpg si rigenera con tools/logo_mondiale.py
+LOGOS = {"classico": LOGO, "mondiale": ASSETS / "logo-mondiale.jpg"}
 # Se esiste assets/cover.png (o .jpg) viene usata quella al posto della copertina generata.
 CUSTOM_COVERS = [ASSETS / "cover.png", ASSETS / "cover.jpg"]
 
@@ -47,6 +49,11 @@ def set_theme(name: str) -> str:
 
 
 set_theme("classico")
+
+
+def _brand(title: str) -> str:
+    """Nel tema Mondiale la scritta del logo è DAZN180: "PDC180 POLL" -> "DAZN180 POLL"."""
+    return title.replace("PDC180", "DAZN180") if THEME == "mondiale" else title
 
 
 def _on(col: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -100,12 +107,17 @@ def _background(w: int, h: int) -> Image.Image:
     return Image.blend(img, glow, 0.85)
 
 
-@lru_cache(maxsize=8)
 def _logo(size: int) -> Image.Image | None:
-    """Logo ritagliato a cerchio con bordo sfumato."""
-    if not LOGO.exists():
+    """Logo del tema attivo, ritagliato a cerchio con bordo sfumato."""
+    path = LOGOS.get(THEME, LOGO)
+    return _logo_file(path if path.exists() else LOGO, size)
+
+
+@lru_cache(maxsize=16)
+def _logo_file(path: Path, size: int) -> Image.Image | None:
+    if not path.exists():
         return None
-    logo = Image.open(LOGO).convert("RGB").resize((size, size), Image.LANCZOS)
+    logo = Image.open(path).convert("RGB").resize((size, size), Image.LANCZOS)
     mask = Image.new("L", (size, size), 0)
     m = int(size * 0.02)
     ImageDraw.Draw(mask).ellipse((m, m, size - m, size - m), fill=255)
@@ -126,6 +138,7 @@ def cover_image(title: str, session_name: str, lines: list[str]) -> bytes:
     for p in CUSTOM_COVERS:
         if p.exists():
             return p.read_bytes()
+    title = _brand(title)
     W, H = 1280, 720
     img = _background(W, H)
     _paste_logo(img, 1040, 360, 440)
@@ -223,6 +236,7 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
 
 def feedback_image(title: str) -> bytes:
     """Immagine piccola per /consigli: invito a dare feedback con freccia verso il bottone."""
+    title = _brand(title)
     W, H = 900, 420
     img = _background(W, H)
     _paste_logo(img, 755, 200, 250)
