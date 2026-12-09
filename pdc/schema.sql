@@ -162,3 +162,6 @@ CREATE TABLE IF NOT EXISTS bot_settings (
     key     TEXT PRIMARY KEY,
     value   TEXT NOT NULL
 );
+
+-- Aggiunto dopo: giornata nascosta dall'elenco /giornate (tasto 👀). Non cambia classifiche né risultati.
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;

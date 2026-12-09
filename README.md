@@ -27,7 +27,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | gruppo / privato | `/ranking_giornata [ID]` | classifica di una giornata (default: l'ultima lanciata nel gruppo) |
 | gruppo / privato | `/classifica_finale [ID o nome]` | immagine col **podio** dell'evento (default: quello in corso, o l'ultimo chiuso): nome evento, date della prima e dell'ultima giornata, 1° al centro, 2° a sinistra, 3° a destra. I pari merito stanno insieme sullo stesso gradino. Da admin in privato: anteprima e bottone *📣 Manda sul gruppo* |
 | gruppo / privato | `/ranking_txt`, `/ranking_evento_txt`, `/ranking_giornata_txt` | stessa classifica ma solo testo (niente immagine) e con i nomi **senza @**, così nessuno riceve notifiche |
-| privato (admin) | `/giornate` | elenco giornate (dalla più recente per orario di inizio) con stato e risultati inseriti, e sotto le partite: tocca ✏️ accanto a una partita per aprire subito l'inserimento del suo risultato |
+| privato (admin) | `/giornate` | elenco giornate (dalla più recente per orario di inizio) con stato e risultati inseriti, e sotto le partite: tocca ✏️ accanto a una partita per aprire subito l'inserimento del suo risultato. Sotto l'elenco, per ogni giornata: **👀** la nasconde da `/giornate` (o la rimostra; classifiche e risultati non cambiano) e **🔀** la sposta in un'altra fase. `/giornate nascoste` elenca solo quelle nascoste |
 | privato (admin) | `/risultato_partita ID` | dà o corregge il risultato di una sola partita (bottoni come in `/risultati_giornata`, più *Annulla*) |
 | privato (admin) | `/cerca_risultati ID` | cerca su TheSportsDB i risultati mancanti della giornata e li salva con un tasto (anche dal link 🔎 in `/giornate`); sotto *Chi ha vinto?* c'è il tasto 🔎 *Cerca risultato* per una sola partita |
 | privato (admin) | *incolla testo* | incolla in chat i risultati copiati da diretta.it (blocchi Finale / giocatore / giocatore / punti / punti): il bot li abbina alle partite senza risultato delle giornate di questi giorni e li salva con ✅ |
@@ -92,7 +92,7 @@ partita e vale +1; il risultato si dà con lo stesso giro di `/risultati_giornat
 Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/delete_match`).
 
 **Fasi**: `/fase 1° turno` apre una fase nell'evento in corso e le giornate create da quel momento vanno lì
-(`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata). `/ranking_fase [id]`
+(`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata; con solo l'ID giornata, o col tasto 🔀 in `/giornate`, scegli la fase coi tasti). `/ranking_fase [id]`
 dà la classifica della fase. Nelle classifiche di fase ed evento accanto al nome ci sono le medaglie vinte nelle
 giornate concluse (tutti i risultati inseriti): podio = i primi 3 punteggi della giornata, a pari punti stessa medaglia.
 Fase: 🥇🥇🥈 ripetute; evento: 🥇4 🥈3 🥉5.

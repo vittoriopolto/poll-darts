@@ -136,7 +136,8 @@ HELP_ADMIN = (
     "🎯 Chiusura + alta (+1 punto; 180 e chiusura con Pareggio). C'è anche il tasto dopo /crea_giornata e in /partite\n"
     "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
     "senza nome elenca le fasi\n"
-    "/giornata_fase <i>id_giornata</i> <i>id_fase</i>|nessuna – sposta una giornata in un'altra fase\n"
+    "/giornata_fase <i>id_giornata</i> [<i>id_fase</i>|nessuna] – sposta una giornata in un'altra fase "
+    "(solo l'ID: scegli la fase coi tasti; anche col tasto 🔀 in /giornate)\n"
     "/tema mondiale|classico – colori di tutte le immagini (verde/giallo per il Mondiale, rosso/blu del logo)\n"
     "/regole_evento [<i>id</i>] giornate|classico – regolamento punti dell'evento (nuovi eventi: giornate)\n"
     "/nine_dart <i>id_giornata</i> <i>N</i> – risposte giuste per il bonus 🎯 9 Dart in quella giornata (di base 9)\n"
@@ -146,7 +147,8 @@ HELP_ADMIN = (
     "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della giornata e lo scrive nel gruppo\n\n"
     "<b>Comandi admin (in privato)</b>\n"
     "/crea_giornata – crea una giornata (nome, partite, orario)\n"
-    "/giornate – ultime giornate con le partite e i loro ID\n"
+    "/giornate – ultime giornate con le partite e i loro ID; 👀 nasconde una giornata dall'elenco, "
+    "🔀 la sposta di fase (/giornate nascoste per rivedere le nascoste)\n"
     "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
     "/tabellone_imposta [<i>evento</i>] – incolla gli accoppiamenti del 1° turno (tabellone dell'evento)\n"
     "/tabellone [<i>evento</i>] – immagine del tabellone con i risultati salvati\n"
@@ -395,20 +397,45 @@ def _chunks(blocks: list[str], limit: int = 3800) -> list[str]:
     return out
 
 
+def _sessions_kb(sessions: list[Session], hidden: bool) -> InlineKeyboardMarkup:
+    """Sotto l'elenco /giornate: per ogni giornata 👀 nascondi/mostra e 🔀 sposta di fase (se è in un evento)."""
+    rows = []
+    for s in sessions:
+        row = [InlineKeyboardButton(f"{'👀 Mostra' if hidden else '👀 Nascondi'} #{s.id}", callback_data=f"gv:{s.id}")]
+        if s.event_id:
+            row.append(InlineKeyboardButton(f"🔀 Fase #{s.id}", callback_data=f"gf:{s.id}"))
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
 async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/giornate: elenco delle giornate visibili. /giornate nascoste: solo quelle nascoste col tasto 👀."""
     if not is_admin(update, ctx):
         return
     c = cfg(ctx)
-    sessions = await db(ctx).list_sessions(15, by_start=True)
+    d = db(ctx)
+    hidden = bool(ctx.args) and ctx.args[0].lower().startswith(("nascost", "hidden"))
+    sessions = await d.list_sessions(15, by_start=True, hidden=hidden)
+    n_hidden = 0 if hidden else await d.hidden_sessions_count()
     if not sessions:
-        await reply(update, "Nessuna giornata. Creane una con /crea_giornata")
+        if hidden:
+            await reply(update, "Nessuna giornata nascosta.")
+        elif n_hidden:
+            await reply(update, f"Tutte le giornate sono nascoste ({n_hidden}): /giornate nascoste per rivederle.")
+        else:
+            await reply(update, "Nessuna giornata. Creane una con /crea_giornata")
         return
+    phase_names: dict[int, str] = {}
     blocks = []
     for s in sessions:
-        matches = await db(ctx).get_matches(s.id)
+        matches = await d.get_matches(s.id)
         done = sum(m.winner is not None for m in matches)
         state = ("🔒 chiusa" if s.closed_at else "🟢 sondaggi aperti") if s.launched_at else "📝 da lanciare"
-        ev = (f" · evento #{s.event_id}" if s.event_id else "") + (f" · fase #{s.phase_id}" if s.phase_id else "")
+        if s.phase_id and s.phase_id not in phase_names:
+            ph = await d.get_phase(s.phase_id)
+            phase_names[s.phase_id] = ph.name if ph else f"#{s.phase_id}"
+        ev = (f" · evento #{s.event_id}" if s.event_id else "") + (
+            f" · fase {escape(phase_names[s.phase_id])}" if s.phase_id else "")
         search = (f' · <a href="{_deep_link(ctx, f"cr_{s.id}")}">🔎 Cerca risultati</a>'
                   if matches and done < len(matches) else "")
         if not s.launched_at:
@@ -419,12 +446,112 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         for m in matches:
             indent = "          " if m.is_extra else "    "
             lines.append(f'{indent}<a href="{_deep_link(ctx, f"rp_{m.id}")}">✏️{m.id}</a> {match_line(m)}')
-        blocks.append("\n".join(lines))
-    blocks.append("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
+        blocks.append(("\n".join(lines), s))
+    if hidden:
+        footer = "🙈 <b>Giornate nascoste</b>: tocca 👀 per rimetterle in /giornate."
+    else:
+        footer = ("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
                   "(oppure <code>/risultato_partita ID</code>). "
-                  "Tocca 🔎 per cercare i risultati mancanti della giornata.")
-    for text in _chunks(blocks):
-        await reply(update, text)
+                  "Tocca 🔎 per cercare i risultati mancanti della giornata.\n"
+                  "Sotto: 👀 nasconde la giornata da questo elenco, 🔀 la sposta in un'altra fase.")
+        if n_hidden:
+            footer += f"\n🙈 Giornate nascoste: {n_hidden} · /giornate nascoste per rivederle."
+    # Messaggi sotto il limite di Telegram; ognuno ha i tasti delle sue giornate.
+    chunks: list[tuple[str, list[Session]]] = []
+    cur, cur_s = "", []
+    for blk, s in blocks:
+        if cur and len(cur) + len(blk) + 2 > 3800:
+            chunks.append((cur, cur_s))
+            cur, cur_s = "", []
+        cur = f"{cur}\n\n{blk}" if cur else blk
+        cur_s.append(s)
+    chunks.append((cur, cur_s))
+    if len(chunks[-1][0]) + len(footer) + 2 > 3800:
+        chunks.append(("", []))
+    text, ss = chunks[-1]
+    chunks[-1] = (f"{text}\n\n{footer}" if text else footer, ss)
+    for text, ss in chunks:
+        await reply(update, text, reply_markup=_sessions_kb(ss, hidden) if ss else None)
+
+
+async def cb_session_hide(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasto 👀/🙈 di /giornate: nasconde o mostra la giornata nell'elenco (classifiche e risultati invariati)."""
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    sid = int(q.data.split(":")[1])
+    hidden = await db(ctx).toggle_session_hidden(sid)
+    if hidden is None:
+        await q.answer("Giornata non trovata", show_alert=True)
+        return
+    await q.answer(f"Giornata #{sid} " + ("nascosta da /giornate" if hidden else "di nuovo visibile in /giornate"))
+    kb = q.message.reply_markup
+    if kb:
+        label = f"{'👀 Mostra' if hidden else '👀 Nascondi'} #{sid}"
+        rows = [[InlineKeyboardButton(label, callback_data=b.callback_data) if b.callback_data == q.data else b
+                 for b in row] for row in kb.inline_keyboard]
+        try:
+            await q.edit_message_reply_markup(InlineKeyboardMarkup(rows))
+        except TelegramError:
+            pass
+
+
+async def _phase_picker(d, s: Session) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Testo + tasti per scegliere la fase in cui spostare la giornata."""
+    if not s.event_id:
+        return (f"La giornata #{s.id} non è in un evento: prima mettila in un evento con /giornata_evento.", None)
+    phases = await d.list_phases(s.event_id)
+    if not phases:
+        return ("Questo evento non ha fasi: aprine una con /fase <i>nome</i>.", None)
+    now = next((p.name for p in phases if p.id == s.phase_id), None)
+    rows = [[InlineKeyboardButton(("✅ " if p.id == s.phase_id else "") + p.name, callback_data=f"gf:{s.id}:{p.id}")]
+            for p in phases]
+    rows.append([InlineKeyboardButton("Nessuna fase", callback_data=f"gf:{s.id}:0"),
+                 InlineKeyboardButton("Annulla", callback_data="gf:x")])
+    return (f"🔀 Sposta la giornata <b>#{s.id} {escape(s.name)}</b>\n"
+            f"Ora: <b>{escape(now) if now else 'nessuna fase'}</b>. In quale fase la metto?",
+            InlineKeyboardMarkup(rows))
+
+
+async def _move_session_phase(d, s: Session, phase_id: int | None) -> str:
+    """Sposta la giornata di fase e restituisce il messaggio di conferma (o l'errore)."""
+    if phase_id is None:
+        await d.set_session_phase(s.id, None)
+        return f"Giornata <b>#{s.id} {escape(s.name)}</b> tolta dalla fase."
+    ph = await d.get_phase(phase_id)
+    if not ph:
+        return "Fase non trovata."
+    if ph.event_id != s.event_id:
+        return "Quella fase è di un altro evento: prima sposta la giornata con /giornata_evento."
+    await d.set_session_phase(s.id, ph.id)
+    return (f"Giornata <b>#{s.id} {escape(s.name)}</b> → fase <b>{escape(ph.name)}</b>.\n"
+            f"Classifica e medaglie della fase si aggiornano da sole: <code>/ranking_fase {ph.id}</code>")
+
+
+async def cb_session_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasto 🔀 di /giornate: gf:<id> mostra le fasi, gf:<id>:<id_fase|0> sposta, gf:x annulla."""
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    d = db(ctx)
+    parts = q.data.split(":")
+    if parts[1] == "x":
+        await q.answer()
+        await q.edit_message_text("Ok, nessuno spostamento.")
+        return
+    s = await d.get_session(int(parts[1]))
+    if not s:
+        await q.answer("Giornata non trovata", show_alert=True)
+        return
+    await q.answer()
+    if len(parts) == 2:
+        text, kb = await _phase_picker(d, s)
+        await ctx.bot.send_message(q.message.chat.id, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+    pid = int(parts[2])
+    await q.edit_message_text(await _move_session_phase(d, s, pid or None), parse_mode=ParseMode.HTML)
 
 
 async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
@@ -2609,29 +2736,29 @@ async def cmd_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_session_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/giornata_fase <id_giornata> <id_fase|nessuna>: corregge la fase di una giornata."""
+    """/giornata_fase <id_giornata> [<id_fase|nessuna>]: sposta una giornata in un'altra fase.
+    Solo con l'ID della giornata mostra le fasi come tasti."""
     if not is_admin(update, ctx):
         return
     d = db(ctx)
     args = [a.lstrip("#") for a in ctx.args or []]
-    usage = "Uso: /giornata_fase <i>id_giornata</i> <i>id_fase</i> (oppure <i>nessuna</i>)"
-    s = await d.get_session(int(args[0])) if len(args) == 2 and args[0].isdigit() else None
+    usage = ("Uso: /giornata_fase <i>id_giornata</i> (scegli la fase coi tasti) oppure "
+             "/giornata_fase <i>id_giornata</i> <i>id_fase</i>|nessuna. Anche col tasto 🔀 in /giornate.")
+    s = await d.get_session(int(args[0])) if len(args) in (1, 2) and args[0].isdigit() else None
     if not s:
         await reply(update, usage)
         return
-    if args[1].lower() in ("nessuna", "nessuno", "0", "-"):
-        await d.set_session_phase(s.id, None)
-        await reply(update, f"Giornata #{s.id} tolta dalla fase.")
+    if len(args) == 1:
+        text, kb = await _phase_picker(d, s)
+        await reply(update, text, reply_markup=kb)
         return
-    ph = await d.get_phase(int(args[1])) if args[1].isdigit() else None
-    if not ph:
+    if args[1].lower() in ("nessuna", "nessuno", "0", "-"):
+        await reply(update, await _move_session_phase(d, s, None))
+        return
+    if not args[1].isdigit():
         await reply(update, "Fase non trovata. " + usage)
         return
-    if ph.event_id != s.event_id:
-        await reply(update, "Quella fase è di un altro evento: prima sposta la giornata con /giornata_evento.")
-        return
-    await d.set_session_phase(s.id, ph.id)
-    await reply(update, f"Giornata <b>#{s.id} {escape(s.name)}</b> → fase <b>{escape(ph.name)}</b>.")
+    await reply(update, await _move_session_phase(d, s, int(args[1])))
 
 
 # ---------------------------------------------------------------- classifica finale (podio)
@@ -3667,6 +3794,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
+    app.add_handler(CallbackQueryHandler(cb_session_hide, pattern=r"^gv:\d+$"))
+    app.add_handler(CallbackQueryHandler(cb_session_phase, pattern=r"^gf:"))
     app.add_handler(CommandHandler("partite", cmd_matches))
     app.add_handler(CommandHandler(["delete_session", "elimina_giornata", "elimina_sessione"], cmd_delete_session))
     app.add_handler(CommandHandler("delete_event", cmd_delete_event))
@@ -3731,12 +3860,12 @@ BOT_COMMANDS_PRIVATE = [
     ("eventi", "Elenco eventi"),
     ("extra", "Domande extra di una giornata: /extra id"),
     ("fase", "Apri una fase: /fase 1° turno (senza nome: elenco)"),
-    ("giornata_fase", "Sposta giornata: /giornata_fase id id_fase"),
+    ("giornata_fase", "Sposta giornata di fase: /giornata_fase id"),
     ("tema", "Colori immagini: /tema mondiale|classico"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
-    ("giornate", "Elenco giornate"),
+    ("giornate", "Elenco giornate (/giornate nascoste per le nascoste)"),
     ("orario_giornata", "Correggi orario: /orario_giornata id 28/11 14:00"),
     ("chiudi_sondaggi", "Chiudi subito i sondaggi: /chiudi_sondaggi id"),
     ("partite", "Elenco partite di una giornata: /partite id"),
