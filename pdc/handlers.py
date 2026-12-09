@@ -13,7 +13,7 @@ from html import escape
 
 from telegram import (ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update)
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
-from telegram.error import BadRequest, Forbidden, TelegramError, TimedOut
+from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
                           ContextTypes, ConversationHandler, MessageHandler, PollAnswerHandler, filters)
 
@@ -93,16 +93,22 @@ async def register_user(ctx: ContextTypes.DEFAULT_TYPE, user, chat_id: int | Non
 
 # ---------------------------------------------------------------- impostazioni utente
 
-def _settings_text(tag: bool) -> str:
+def _settings_text(tag: bool, notify: bool) -> str:
     stato = "✅ attivo" if tag else "🛑 disattivo"
     spiega = ("in classifica compari con la @ e ricevi la notifica del tag" if tag
               else "in classifica compari col nome senza @, nessuna notifica")
-    return f"⚙️ <b>Impostazioni</b>\n\nStato tag: <b>{stato}</b>\n<i>({spiega})</i>"
+    n_stato = "🔔 attive" if notify else "🔕 disattive"
+    n_spiega = ("quando escono i sondaggi ti scrivo qui in privato, anche se hai il gruppo silenziato" if notify
+                else "quando escono i sondaggi non ti scrivo in privato")
+    return (f"⚙️ <b>Impostazioni</b>\n\nStato tag: <b>{stato}</b>\n<i>({spiega})</i>\n\n"
+            f"Notifiche sondaggi: <b>{n_stato}</b>\n<i>({n_spiega})</i>")
 
 
 def _settings_kb() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("✅ Start Tag", callback_data="tag:on"),
-                                  InlineKeyboardButton("🛑 Stop Tag", callback_data="tag:off")]])
+                                  InlineKeyboardButton("🛑 Stop Tag", callback_data="tag:off")],
+                                 [InlineKeyboardButton("🔔 Attiva notifiche", callback_data="ntf:on"),
+                                  InlineKeyboardButton("🔕 Disattiva notifiche", callback_data="ntf:off")]])
 
 
 async def cmd_settings(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -110,8 +116,9 @@ async def cmd_settings(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(update, f"Scrivimi in privato: <a href=\"{_deep_link(ctx, 'impostazioni')}\">/impostazioni</a>")
         return
     await register_user(ctx, update.effective_user)
-    tag = await db(ctx).tag_enabled(update.effective_user.id)
-    await reply(update, _settings_text(tag), reply_markup=_settings_kb())
+    d, uid = db(ctx), update.effective_user.id
+    await reply(update, _settings_text(await d.tag_enabled(uid), await d.notify_polls(uid)),
+                reply_markup=_settings_kb())
 
 
 async def cb_settings(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -119,10 +126,108 @@ async def cb_settings(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await q.answer()
     user = update.effective_user
     await register_user(ctx, user)
-    tag = q.data == "tag:on"
-    await db(ctx).set_tag_enabled(user.id, tag)
-    await ctx.bot.send_message(update.effective_chat.id, _settings_text(tag), parse_mode=ParseMode.HTML,
-                               reply_markup=_settings_kb())
+    d = db(ctx)
+    kind, _, val = q.data.partition(":")
+    if kind == "ntf":
+        await d.set_notify_polls(user.id, val == "on")
+    else:
+        await d.set_tag_enabled(user.id, val == "on")
+    await ctx.bot.send_message(update.effective_chat.id,
+                               _settings_text(await d.tag_enabled(user.id), await d.notify_polls(user.id)),
+                               parse_mode=ParseMode.HTML, reply_markup=_settings_kb())
+
+
+# ---------------------------------------------------------------- avviso sondaggi in privato
+
+NOTIFY_PAUSE = 0.05  # ~20 messaggi al secondo: sotto il limite di Telegram (30/s)
+
+
+async def _group_message_link(bot, chat_id: int, message_id: int | None) -> str | None:
+    """Link che apre il gruppo su quel messaggio (solo supergruppi; i gruppi base non hanno link)."""
+    username = None
+    try:
+        username = getattr(await bot.get_chat(chat_id), "username", None)
+    except TelegramError:
+        pass
+    if username:
+        return f"https://t.me/{username}" + (f"/{message_id}" if message_id else "")
+    sid = str(chat_id)
+    if sid.startswith("-100") and message_id:
+        return f"https://t.me/c/{sid[4:]}/{message_id}"
+    return None
+
+
+async def notify_poll_launch(ctx: ContextTypes.DEFAULT_TYPE, s: Session, chat_id: int) -> tuple[int, int]:
+    """Scrive in privato a chi ha attivato 🔔 in /impostazioni. Ritorna (inviati, non riusciti).
+
+    Chi ha bloccato il bot (Forbidden) viene tolto dagli avvisi, così non ci si riprova ogni volta."""
+    c, d = cfg(ctx), db(ctx)
+    targets = await d.poll_notify_targets(chat_id)
+    if not targets:
+        return 0, 0
+    matches = await d.get_matches(s.id)
+    first = min((m.poll_message_id for m in matches if m.poll_message_id), default=None)
+    link = await _group_message_link(ctx.bot, chat_id, first)
+    event = await d.get_event(s.event_id) if s.event_id else None
+    closes = close_time(s, c)
+    text = ("🔔 <b>Sondaggi pubblicati!</b>\n\n"
+            f"🎯 <b>{escape(s.name)}</b>" + (f" · {escape(event.name)}" if event else "") + "\n"
+            f"⏰ Voti aperti fino alle <b>{closes.astimezone(c.tz):%H:%M}</b>\n\n"
+            + ("Tocca il tasto qui sotto per andare a votare nel gruppo." if link
+               else "Apri il gruppo per votare.")
+            + "\n\n<i>Per non ricevere più questi avvisi: /impostazioni</i>")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🗳️ Vai a votare", url=link)]]) if link else None
+    sent = failed = 0
+    for uid in targets:
+        for attempt in range(2):
+            try:
+                await ctx.bot.send_message(uid, text, parse_mode=ParseMode.HTML, reply_markup=kb,
+                                           disable_web_page_preview=True)
+                sent += 1
+            except RetryAfter as e:
+                if attempt == 0:
+                    wait = e.retry_after
+                    await asyncio.sleep(wait.total_seconds() if hasattr(wait, "total_seconds") else float(wait))
+                    continue
+                failed += 1
+            except Forbidden:  # ha bloccato il bot o non ha mai aperto la chat
+                failed += 1
+                await d.set_notify_polls(uid, False)
+            except TelegramError as e:
+                log.warning("avviso sondaggi a %s non inviato: %s", uid, e)
+                failed += 1
+            break
+        await asyncio.sleep(NOTIFY_PAUSE)
+    return sent, failed
+
+
+def _notify_report(sent: int, failed: int) -> str:
+    if not sent and not failed:
+        return "🔔 Avvisi in privato: nessuno ha attivato le notifiche sondaggi."
+    return (f"🔔 Avvisi in privato: {sent} inviati"
+            + (f", {failed} non riusciti (chi ha bloccato il bot non li riceverà più)" if failed else "") + ".")
+
+
+async def cmd_notify(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/notifica [id]: rimanda a mano l'avviso in privato (default: l'ultima giornata lanciata)."""
+    if not is_admin(update, ctx):
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await reply(update, "Questo comando va usato in privato col bot.")
+        return
+    d = db(ctx)
+    sid = parse_session_arg(ctx)
+    s = await d.get_session(sid) if sid else await d.latest_launched_session()
+    if not s:
+        await reply(update, "Uso: /notifica [<i>id_giornata</i>] (senza id: l'ultima giornata lanciata)")
+        return
+    if not s.launched_at or not s.chat_id:
+        await reply(update, f"La giornata #{s.id} non è ancora stata lanciata: "
+                            f"nel gruppo usa <code>/lancia_sondaggi {s.id}</code> (l'avviso parte da solo).")
+        return
+    await reply(update, f"⏳ Mando l'avviso della giornata #{s.id} {escape(s.name)}…")
+    sent, failed = await notify_poll_launch(ctx, s, s.chat_id)
+    await reply(update, _notify_report(sent, failed))
 
 
 # ---------------------------------------------------------------- comandi base
@@ -147,6 +252,8 @@ HELP_ADMIN = (
     "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della giornata e lo scrive nel gruppo\n\n"
     "<b>Comandi admin (in privato)</b>\n"
     "/crea_giornata – crea una giornata (nome, partite, orario)\n"
+    "/notifica [<i>id</i>] – rimanda in privato l'avviso «sondaggi pubblicati» a chi ha attivato 🔔 "
+    "(default: l'ultima giornata lanciata)\n"
     "/giornate – ultime giornate con le partite e i loro ID; 👀 nasconde una giornata dall'elenco, "
     "🔀 la sposta di fase (/giornate nascoste per rivedere le nascoste)\n"
     "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
@@ -176,7 +283,8 @@ HELP_ADMIN = (
     "con anteprima) oppure 📋 Risposte (suggerimenti ricevuti, raggruppati per persona). "
     "Ogni nuovo suggerimento ti arriva subito in privato\n\n"
     "<b>Comandi admin (nel gruppo)</b>\n"
-    "/lancia_sondaggi <i>id</i> – muta il gruppo, pubblica copertina e sondaggi\n"
+    "/lancia_sondaggi <i>id</i> – muta il gruppo, pubblica copertina e sondaggi e avvisa in privato chi ha "
+    "attivato 🔔 in /impostazioni\n"
     "/lancia_sondaggi <i>id</i> mancanti – pubblica solo i sondaggi non andati a buon fine (es. Timed out)\n"
     "/muta, /smuta – muta/smuta il gruppo a mano\n\n"
     "<b>Quanti siamo (admin)</b>\n"
@@ -195,7 +303,8 @@ HELP_ALL = (
     "/ranking_fase [<i>id</i>] – classifica di una fase dell'evento (default: quella corrente)\n"
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
-    "/impostazioni – in privato: scegli se essere taggato con la @ in classifica\n"
+    "/impostazioni – in privato: scegli se essere taggato con la @ in classifica e se ricevere "
+    "🔔 l'avviso in privato quando escono i sondaggi\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
     "/mio_id – mostra il tuo ID Telegram\n"
     "/ping – il bot risponde pong (utile per svegliarlo)"
@@ -1171,10 +1280,21 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if err:
             mute_err = f"smute fallito: {err}"
 
+    # Avviso in privato a chi l'ha chiesto (solo al lancio vero, non per i mancanti).
+    notify_line = None
+    if not missing_only and len(failed) < len(matches):
+        try:
+            notify_line = _notify_report(*await notify_poll_launch(ctx, s, chat.id))
+        except Exception:
+            log.exception("avvisi sondaggi falliti")
+            notify_line = f"⚠️ Avvisi in privato non partiti: riprova in privato con /notifica {sid}"
+
     # Report privato all'admin che ha lanciato
     what = "sondaggi mancanti" if missing_only else "sondaggi"
     report = [f"✅ Giornata #{sid}: {len(matches) - len(failed)}/{len(matches)} {what} pubblicati.",
               f"Chiusura automatica alle {fmt_dt(closes, c.tz)}."]
+    if notify_line:
+        report.append(notify_line)
     if mute_err:
         report.append(f"⚠️ Mute: {mute_err}\n(Il bot deve essere admin con il permesso 'Limitare utenti'.)")
     if failed:
@@ -3792,7 +3912,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("ping", cmd_ping))
     app.add_handler(CommandHandler("tema", cmd_theme))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
-    app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^tag:(on|off)$"))
+    app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^(tag|ntf):(on|off)$"))
+    app.add_handler(CommandHandler("notifica", cmd_notify))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
     app.add_handler(CallbackQueryHandler(cb_session_hide, pattern=r"^gv:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_session_phase, pattern=r"^gf:"))
@@ -3865,6 +3986,7 @@ BOT_COMMANDS_PRIVATE = [
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
+    ("notifica", "Rimanda l'avviso sondaggi in privato: /notifica id"),
     ("giornate", "Elenco giornate (/giornate nascoste per le nascoste)"),
     ("orario_giornata", "Correggi orario: /orario_giornata id 28/11 14:00"),
     ("chiudi_sondaggi", "Chiudi subito i sondaggi: /chiudi_sondaggi id"),
@@ -3883,7 +4005,7 @@ BOT_COMMANDS_PRIVATE = [
     ("stats_chisiamo", "Percentuali di «Quanti siamo?»"),
     ("crea_feedback", "Crea un feedback (domande e risposte)"),
     ("risultati_feedback", "Risultati feedback: /risultati_feedback id [n]"),
-    ("impostazioni", "Tag in classifica: attivo o disattivo"),
+    ("impostazioni", "Tag in classifica e notifiche sondaggi"),
     ("suggerimento", "Scrivi un suggerimento"),
     ("suggerimenti", "Suggerimenti ricevuti (admin)"),
     ("annulla", "Annulla la creazione in corso"),
