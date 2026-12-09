@@ -1470,6 +1470,52 @@ async def scenario_phases():
     assert "→ fase <b>1° turno</b>" in rep[0]
     rows = {r.user_id: r.score.medals for r in await database.ranking(phase_id=f1)}
     assert rows[1] == [2, 0, 0]
+
+    # /giornata_fase con solo l'ID: tasti con le fasi; il tasto sposta e le medaglie seguono
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_session_phase(upd, make_ctx(bot, cfg, database, [str(s3)]))
+    assert "Ora: <b>1° turno</b>" in rep[0]
+    assert [b.callback_data for row in markups[0].inline_keyboard for b in row] == [
+        f"gf:{s3}:{f1}", f"gf:{s3}:{f2}", f"gf:{s3}:0", "gf:x"]
+    upd, edits = make_cb(f"gf:{s3}:{f2}")
+    await h.cb_session_phase(upd, make_ctx(bot, cfg, database))
+    assert "→ fase <b>2° turno</b>" in edits[0]
+    assert {r.user_id: r.score.medals for r in await database.ranking(phase_id=f1)}[1] == [1, 0, 0]
+    assert {r.user_id: r.score.medals for r in await database.ranking(phase_id=f2)}[1] == [1, 0, 0]
+    # tasto 🔀 da /giornate: manda le fasi in un nuovo messaggio
+    bot.calls.clear()
+    upd, edits = make_cb(f"gf:{s1}")
+    await h.cb_session_phase(upd, make_ctx(bot, cfg, database))
+    assert "Sposta la giornata <b>#%d G1</b>" % s1 in bot.calls[-1][1][1]
+
+    # /giornate: tasti 👀 e 🔀; nascondi G2 -> sparisce dall'elenco e compare in /giornate nascoste
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_sessions(upd, make_ctx(bot, cfg, database))
+    datas = [b.callback_data for row in markups[0].inline_keyboard for b in row]
+    assert f"gv:{s2}" in datas and f"gf:{s2}" in datas and "fase 1° turno" in rep[0]
+    upd, edits = make_cb(f"gv:{s2}")
+    upd.callback_query.message.reply_markup = markups[0]
+    new_kb = []
+
+    async def edit_kb(kb, **kw):
+        new_kb.append(kb)
+    upd.callback_query.edit_message_reply_markup = edit_kb
+    await h.cb_session_hide(upd, make_ctx(bot, cfg, database))
+    assert any(b.text == f"👀 Mostra #{s2}" for row in new_kb[0].inline_keyboard for b in row)
+    upd, rep = make_update()
+    await h.cmd_sessions(upd, make_ctx(bot, cfg, database))
+    assert f"#{s2}</b>" not in rep[0] and f"#{s1}</b>" in rep[0] and "Giornate nascoste: 1" in rep[-1]
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_sessions(upd, make_ctx(bot, cfg, database, ["nascoste"]))
+    assert f"#{s2}</b>" in rep[0] and f"#{s1}</b>" not in rep[0]
+    assert markups[0].inline_keyboard[0][0].text == f"👀 Mostra #{s2}"
+    upd, edits = make_cb(f"gv:{s2}")
+    upd.callback_query.message.reply_markup = None
+    await h.cb_session_hide(upd, make_ctx(bot, cfg, database))
+    assert len(await database.list_sessions(15, hidden=False)) == 3
     await database.close()
 
 

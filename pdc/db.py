@@ -368,13 +368,23 @@ class DB:
             session_id)
         return Session(**dict(row)) if row else None
 
-    async def list_sessions(self, limit: int = 10, by_start: bool = False) -> list[Session]:
-        """Ultime sessioni: per ID (creazione) o, con by_start, per orario di inizio (più recente prima)."""
+    async def list_sessions(self, limit: int = 10, by_start: bool = False,
+                            hidden: bool | None = None) -> list[Session]:
+        """Ultime sessioni: per ID (creazione) o, con by_start, per orario di inizio (più recente prima).
+        hidden: None = tutte, False = solo quelle visibili in /giornate, True = solo le nascoste."""
         order = "starts_at DESC, id DESC" if by_start else "id DESC"
         rows = await self.pool.fetch(
             "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
-            f"FROM sessions ORDER BY {order} LIMIT $1", limit)
+            f"FROM sessions WHERE ($2::bool IS NULL OR hidden = $2) ORDER BY {order} LIMIT $1", limit, hidden)
         return [Session(**dict(r)) for r in rows]
+
+    async def toggle_session_hidden(self, session_id: int) -> bool | None:
+        """Nasconde/mostra la giornata in /giornate. Restituisce il nuovo stato (None se non esiste)."""
+        return await self.pool.fetchval(
+            "UPDATE sessions SET hidden = NOT hidden WHERE id = $1 RETURNING hidden", session_id)
+
+    async def hidden_sessions_count(self) -> int:
+        return await self.pool.fetchval("SELECT count(*) FROM sessions WHERE hidden")
 
     async def latest_session_for_chat(self, chat_id: int) -> Session | None:
         row = await self.pool.fetchrow(
