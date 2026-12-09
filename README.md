@@ -17,7 +17,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | privato o gruppo (admin) | `/orario_giornata ID ORARIO` | corregge l'orario di inizio (es. `/orario_giornata 6 28/11 14:00`). Se la nuova chiusura è già passata toglie i voti arrivati dopo e chiude subito i sondaggi con il messaggio nel gruppo |
 | privato o gruppo (admin) | `/chiudi_sondaggi ID` | chiude subito i sondaggi della giornata e lo scrive nel gruppo (i voti già dati restano) |
 | privato (admin) | `/crea_giornata` | chiede nome, partite (`GIOCATORE 1 - GIOCATORE 2`, una per riga) e orario di inizio; salva e restituisce l'**ID giornata** |
-| gruppo (admin) | `/lancia_sondaggi ID` | muta il gruppo, pubblica la copertina "PDC180 POLL" e un sondaggio per partita, poi riapre il gruppo |
+| gruppo (admin) | `/lancia_sondaggi ID` | muta il gruppo, pubblica la copertina "PDC180 POLL" e un sondaggio per partita, poi riapre il gruppo e avvisa in privato chi ha attivato 🔔 in `/impostazioni` (nel report: quanti avvisi sono partiti) |
 | gruppo (admin) | `/lancia_sondaggi ID mancanti` | pubblica solo i sondaggi che non sono andati a buon fine (es. *Timed out*), senza copertina e senza mutare. Prima cancella dal gruppo l'eventuale sondaggio comparso comunque: il bot non lo conosce e i suoi voti non verrebbero contati |
 | — | (automatico) | i sondaggi si chiudono **5 minuti prima** dell'inizio giornata |
 | privato (admin) | `/risultati_giornata ID` | per ogni partita senza risultato: bottoni *Giocatore 1* / *Giocatore 2* / *Non disputata* / *Giornata non conclusa*. Rilanciandolo riprende da dove mancava |
@@ -52,7 +52,8 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | privato (tutti) | tasto o `/chisiamo` | 3 domande con bottoni: regione (20 regioni + Estero), gioco (Soft / Steel / Soft + Steel / Non gioco), AVG (<35, 35-45, 45-55, 55-65, 65-75, +75). Dopo ogni risposta il riepilogo si aggiorna (⏳ = mancante). Ripetendo si aggiornano le risposte |
 | privato (admin) | `/stats_chisiamo` | percentuali (e numeri) delle risposte per regione, gioco e AVG |
 | gruppo (admin) | `/muta`, `/smuta`, `/membri` | mute manuale; quanti membri il bot conosce |
-| privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo |
+| privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo. Sotto, 🔔 Attiva notifiche / 🔕 Disattiva notifiche: chi le attiva riceve in privato «Sondaggi pubblicati» con il tasto 🗳️ Vai a votare (apre il gruppo sul primo sondaggio). Di default spente; chi blocca il bot viene tolto dagli avvisi |
+| privato (admin) | `/notifica [ID]` | rimanda a mano l'avviso in privato della giornata (default: l'ultima lanciata) |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
 
 **Nomi letti dagli screenshot**: diretta.it scrive `Bialecki S.`; il bot lo abbina al giocatore già usato nelle

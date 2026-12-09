@@ -208,6 +208,22 @@ class DB:
     async def set_tag_enabled(self, user_id: int, enabled: bool) -> None:
         await self.pool.execute("UPDATE users SET tag_enabled = $2 WHERE user_id = $1", user_id, enabled)
 
+    async def notify_polls(self, user_id: int) -> bool:
+        return bool(await self.pool.fetchval("SELECT notify_polls FROM users WHERE user_id = $1", user_id))
+
+    async def set_notify_polls(self, user_id: int, enabled: bool) -> None:
+        await self.pool.execute("UPDATE users SET notify_polls = $2 WHERE user_id = $1", user_id, enabled)
+
+    async def poll_notify_targets(self, chat_id: int) -> list[int]:
+        """Chi ha attivato l'avviso sondaggi, tranne chi risulta uscito/rimosso da quel gruppo."""
+        rows = await self.pool.fetch(
+            """SELECT u.user_id FROM users u
+               WHERE u.notify_polls AND NOT EXISTS (
+                 SELECT 1 FROM group_members g WHERE g.chat_id = $1 AND g.user_id = u.user_id
+                 AND g.status IN ('left', 'kicked'))
+               ORDER BY u.user_id""", chat_id)
+        return [r["user_id"] for r in rows]
+
     async def count_members(self, chat_id: int) -> int:
         return await self.pool.fetchval(
             "SELECT count(*) FROM group_members WHERE chat_id = $1 AND status NOT IN ('left', 'kicked')", chat_id)
@@ -385,6 +401,12 @@ class DB:
 
     async def hidden_sessions_count(self) -> int:
         return await self.pool.fetchval("SELECT count(*) FROM sessions WHERE hidden")
+
+    async def latest_launched_session(self) -> Session | None:
+        row = await self.pool.fetchrow(
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions "
+            "WHERE launched_at IS NOT NULL ORDER BY launched_at DESC, id DESC LIMIT 1")
+        return Session(**dict(row)) if row else None
 
     async def latest_session_for_chat(self, chat_id: int) -> Session | None:
         row = await self.pool.fetchrow(

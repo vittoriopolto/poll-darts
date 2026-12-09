@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from telegram import ChatPermissions
-from telegram.error import TimedOut
+from telegram.error import Forbidden, TimedOut
 
 from pdc import handlers as h
 from pdc.config import Config
@@ -681,6 +681,15 @@ async def feedback_scenario(bot, cfg, database):
     await h.cb_settings(make_cb("tag:on", chat_id=U1, user_id=U1)[0], make_ctx(bot, cfg, database))
     assert "Stato tag: <b>✅ attivo</b>" in bot.calls[-1][1][1]
     assert await database.tag_enabled(U1)
+    # notifiche sondaggi: di base spente, stessa logica dei tasti del tag
+    assert "Notifiche sondaggi: <b>🔕 disattive</b>" in bot.calls[-1][1][1]
+    assert [b.callback_data for b in mk[0].inline_keyboard[1]] == ["ntf:on", "ntf:off"]
+    await h.cb_settings(make_cb("ntf:on", chat_id=U1, user_id=U1)[0], make_ctx(bot, cfg, database))
+    assert "Notifiche sondaggi: <b>🔔 attive</b>" in bot.calls[-1][1][1]
+    assert "Stato tag: <b>✅ attivo</b>" in bot.calls[-1][1][1]  # il tag non cambia
+    assert await database.notify_polls(U1) and await database.tag_enabled(U1)
+    await h.cb_settings(make_cb("ntf:off", chat_id=U1, user_id=U1)[0], make_ctx(bot, cfg, database))
+    assert not await database.notify_polls(U1)
 
 
 
@@ -1643,3 +1652,77 @@ async def scenario_theme():
 
 def test_theme():
     asyncio.run(scenario_theme())
+
+
+async def scenario_poll_notify():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    h.NOTIFY_PAUSE = 0
+    SUPER = -1001234567890
+    ON, LEFT, BLOCKED, OFF = 601, 602, 603, 604
+
+    # chi attiva 🔔 da /impostazioni
+    for uid in (ON, LEFT, BLOCKED, OFF):
+        await database.upsert_user(uid, f"u{uid}", "Nome", None, SUPER, "left" if uid == LEFT else None)
+        if uid != OFF:
+            await h.cb_settings(make_cb("ntf:on", chat_id=uid, user_id=uid)[0], make_ctx(bot, cfg, database))
+    assert await database.poll_notify_targets(SUPER) == [ON, BLOCKED]
+
+    # /notifica prima del lancio
+    upd, rep = make_update()
+    await h.cmd_notify(upd, make_ctx(bot, cfg, database))
+    assert "Uso: /notifica" in rep[0]
+
+    ctx = make_ctx(bot, cfg, database)
+    await h.new_session_start(make_update()[0], ctx)
+    await h.new_session_name(make_update(text="Giorno 1")[0], ctx)
+    await h.new_session_matches(make_update(text="Rossi - Bianchi\nVerdi - Neri")[0], ctx)
+    start = datetime.now(TZ) + timedelta(hours=2)
+    await h.new_session_time(make_update(text=start.strftime("%d/%m/%Y %H:%M"))[0], ctx)
+    await h.new_session_confirm(make_cb("new:save")[0], ctx)
+    upd, rep = make_update()
+    await h.cmd_notify(upd, make_ctx(bot, cfg, database, ["1"]))
+    assert "non è ancora stata lanciata" in rep[0]
+
+    real_send = bot.send_message
+
+    async def send_message(chat_id, text, **kw):
+        if chat_id == BLOCKED:
+            raise Forbidden("bot was blocked by the user")
+        return await real_send(chat_id, text, **kw)
+    bot.send_message = send_message
+
+    bot.calls.clear()
+    upd, rep = make_update(chat_id=SUPER, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1"]))
+    msgs = [c for c in bot.calls if c[0] == "msg"]
+    assert [m[1][0] for m in msgs] == [ON, ADMIN], msgs     # avviso solo a chi ha 🔔, poi report all'admin
+    text, kw = msgs[0][1][1], msgs[0][2]
+    assert "Sondaggi pubblicati" in text and "Giorno 1" in text and "/impostazioni" in text
+    first_poll = min(m.poll_message_id for m in await database.get_matches(1))
+    btn = kw["reply_markup"].inline_keyboard[0][0]
+    assert btn.url == f"https://t.me/c/1234567890/{first_poll}"
+    assert "1 inviati, 1 non riusciti" in msgs[1][1][1]
+    assert not await database.notify_polls(BLOCKED)         # chi ha bloccato il bot esce dagli avvisi
+
+    # /notifica in privato: rimanda l'avviso (default: ultima giornata lanciata)
+    bot.calls.clear()
+    upd, rep = make_update()
+    await h.cmd_notify(upd, make_ctx(bot, cfg, database))
+    assert [c[1][0] for c in bot.calls if c[0] == "msg"] == [ON]
+    assert "1 inviati" in rep[-1] and "non riusciti" not in rep[-1]
+    # nel gruppo o da non admin: niente
+    upd, rep = make_update(user_id=ON, chat_id=ON)
+    await h.cmd_notify(upd, make_ctx(bot, cfg, database))
+    assert rep == []
+    await database.close()
+
+
+def test_poll_notify():
+    asyncio.run(scenario_poll_notify())
