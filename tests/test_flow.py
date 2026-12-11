@@ -1829,3 +1829,80 @@ async def scenario_edit_exclude():
 
 def test_edit_exclude():
     asyncio.run(scenario_edit_exclude())
+
+
+async def scenario_poll_topic():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    TOPIC = 77
+
+    def in_topic(upd, tid=TOPIC):
+        upd.effective_message.is_topic_message = True
+        upd.effective_message.message_thread_id = tid
+        return upd
+
+    # nel generale senza topic impostato: solo istruzioni (in privato all'admin)
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_poll_topic(upd, make_ctx(bot, cfg, database))
+    assert bot.calls[-1][1][0] == ADMIN and "Nessun topic" in bot.calls[-1][1][1]
+    # un non admin non può impostarlo
+    upd, _ = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_poll_topic(in_topic(upd), make_ctx(bot, cfg, database))
+    assert await h.poll_topic(make_ctx(bot, cfg, database), GROUP) is None
+    # l'admin lo scrive dentro il topic POLL GAME
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_poll_topic(in_topic(upd), make_ctx(bot, cfg, database))
+    assert "questo topic" in bot.calls[-1][1][1]
+    assert await h.poll_topic(make_ctx(bot, cfg, database), GROUP) == TOPIC
+
+    eid = await database.create_event("Mondiale", ADMIN)
+    start = datetime.now(TZ) + timedelta(hours=2)
+    sid = await database.create_session("Giorno 1", start, ADMIN, [("A", "B"), ("C", "D")], event_id=eid)
+
+    # /lancia_sondaggi scritto nel generale: niente mute, copertina e sondaggi nel topic
+    n = len(bot.calls)
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    calls = bot.calls[n:]
+    assert [c[0] for c in calls] == ["photo", "poll", "poll", "msg"], calls
+    assert all(c[2].get("message_thread_id") == TOPIC for c in calls[:3])
+    assert calls[3][1][0] == ADMIN  # report in privato
+
+    # classifica pubblicata dall'admin dal privato: nel topic; un utente nel generale la riceve lì
+    n = len(bot.calls)
+    upd, edits = make_cb(f"rk:s:{sid}:0:0:go")
+    await h.cb_ranking(upd, make_ctx(bot, cfg, database))
+    assert "mandata" in edits[-1]
+    assert all(c[1][0] == GROUP and c[2].get("message_thread_id") == TOPIC for c in bot.calls[n:])
+    n = len(bot.calls)
+    upd, _ = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_ranking_session(upd, make_ctx(bot, cfg, database, [str(sid), "txt"]))
+    assert bot.calls[n:] and all("message_thread_id" not in c[2] for c in bot.calls[n:])
+
+    # chiusura: messaggio nel topic
+    n = len(bot.calls)
+    await h._close_session(make_ctx(bot, cfg, database), await database.get_session(sid), manual=True)
+    closing = [c for c in bot.calls[n:] if c[0] == "msg"]
+    assert "chiusi" in closing[-1][1][1] and closing[-1][2]["message_thread_id"] == TOPIC
+
+    # /topic_sondaggi no: si torna al generale, con il mute
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_poll_topic(upd, make_ctx(bot, cfg, database, ["no"]))
+    assert await h.poll_topic(make_ctx(bot, cfg, database), GROUP) is None
+    sid2 = await database.create_session("Giorno 2", start, ADMIN, [("E", "F")], event_id=eid)
+    n = len(bot.calls)
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2)]))
+    assert [c[0] for c in bot.calls[n:]] == ["perms", "photo", "poll", "perms", "msg"]
+    assert all("message_thread_id" not in c[2] for c in bot.calls[n:])
+    await database.close()
+
+
+def test_poll_topic():
+    asyncio.run(scenario_poll_topic())

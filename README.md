@@ -54,6 +54,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | privato (tutti) | tasto o `/chisiamo` | 3 domande con bottoni: regione (20 regioni + Estero), gioco (Soft / Steel / Soft + Steel / Non gioco), AVG (<35, 35-45, 45-55, 55-65, 65-75, +75). Dopo ogni risposta il riepilogo si aggiorna (⏳ = mancante). Ripetendo si aggiornano le risposte |
 | privato (admin) | `/stats_chisiamo` | percentuali (e numeri) delle risposte per regione, gioco e AVG |
 | gruppo (admin) | `/muta`, `/smuta`, `/membri` | mute manuale; quanti membri il bot conosce |
+| gruppo con topic (admin) | `/topic_sondaggi` | scritto **dentro un topic** (es. «POLL GAME», chiuso agli utenti): da lì in poi copertina, sondaggi, messaggio di chiusura, classifiche e podio pubblicati dall'admin, partite e tabellone vanno in quel topic, e il gruppo **non viene più mutato** durante l'invio. Nel generale senza argomenti mostra l'impostazione; `/topic_sondaggi no` torna al generale. Le classifiche chieste dagli utenti arrivano nel topic in cui scrivono |
 | privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo. Sotto, 🔔 Attiva notifiche / 🔕 Disattiva notifiche: chi le attiva riceve in privato «Sondaggi pubblicati» con il tasto 🗳️ Vai a votare (apre il gruppo sul primo sondaggio). Di default spente; chi blocca il bot viene tolto dagli avvisi |
 | privato (admin) | `/notifica [ID]` | rimanda a mano l'avviso in privato della giornata (default: l'ultima lanciata) |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
@@ -130,6 +131,7 @@ col numero).
   *Eliminare messaggi*, per far sparire il comando `/lancia_sondaggi`). Gli admin del gruppo possono
   scrivere anche col gruppo mutato. Con `MUTE_MODE=invio` (default) il gruppo resta mutato solo
   mentre il bot pubblica; con `MUTE_MODE=chiusura` resta mutato fino alla chiusura dei sondaggi.
+  Con un topic sondaggi impostato (`/topic_sondaggi`) il bot non muta: basta chiudere quel topic.
 - **Limite messaggi**: Telegram consente ai bot ~20 messaggi al minuto per gruppo. Con più di ~18
   partite il bot rallenta da solo (rate limiter), quindi la pubblicazione può durare 1-2 minuti.
 

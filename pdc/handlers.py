@@ -72,6 +72,36 @@ async def reply(update: Update, text: str, **kw):
                                                      disable_web_page_preview=True, **kw)
 
 
+# ---------------------------------------------------------------- topic del gruppo (forum)
+# Nei gruppi con i topic il bot pubblica i contenuti del gioco (copertina, sondaggi, chiusura, classifiche,
+# partite, tabellone, podio) nel topic impostato con /topic_sondaggi, di solito chiuso agli utenti.
+
+def _poll_topic_key(chat_id: int) -> str:
+    return f"poll_topic:{chat_id}"
+
+
+async def poll_topic(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> int | None:
+    """message_thread_id del topic sondaggi del gruppo, None se non impostato (o chat privata)."""
+    if chat_id is None or chat_id > 0:
+        return None
+    value = await db(ctx).get_setting(_poll_topic_key(chat_id))
+    return int(value) if value and value.isdigit() else None
+
+
+async def game_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
+    """Argomenti extra per mandare un contenuto del gioco nel topic sondaggi (vuoti se non c'è)."""
+    tid = await poll_topic(ctx, chat_id)
+    return {"message_thread_id": tid} if tid else {}
+
+
+def here_kw(update: Update) -> dict:
+    """Argomenti extra per rispondere nello stesso topic in cui è stato scritto il comando."""
+    m = update.effective_message
+    if m is not None and getattr(m, "is_topic_message", False) and getattr(m, "message_thread_id", None):
+        return {"message_thread_id": m.message_thread_id}
+    return {}
+
+
 def parse_session_arg(ctx: ContextTypes.DEFAULT_TYPE) -> int | None:
     if not ctx.args:
         return None
@@ -727,7 +757,8 @@ async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await update.effective_message.delete()
         except TelegramError:
             pass
-        await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+        await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                                   **await game_kw(ctx, chat.id))
         return
     await reply(update, text, reply_markup=None if s.launched_at else InlineKeyboardMarkup([[extras_button(s.id)]]))
     if await _matches_target_group(ctx, s) is None:
@@ -802,15 +833,16 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         return
     await q.answer("Mando…")
     sent = []
+    topic = await game_kw(ctx, group)
     try:
         if "l" in what:
             await ctx.bot.send_message(group, await _matches_text(ctx, s), parse_mode=ParseMode.HTML,
-                                       disable_web_page_preview=True)
+                                       disable_web_page_preview=True, **topic)
             sent.append("Elenco partite")
         if "b" in what and s.event_id:
             made = await _bracket_png(ctx, s.event_id)
             if made:
-                await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML)
+                await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML, **topic)
                 sent.append("tabellone" if sent else "Tabellone")
     except TelegramError as e:
         log.warning("elenco partite/tabellone non inviato al gruppo %s: %s", group, e)
@@ -935,7 +967,8 @@ async def cmd_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         pass
     made = await _bracket_png(ctx, ev.id)
     if made:
-        await ctx.bot.send_photo(chat.id, made[0], caption=made[1], parse_mode=ParseMode.HTML)
+        await ctx.bot.send_photo(chat.id, made[0], caption=made[1], parse_mode=ParseMode.HTML,
+                                 **await game_kw(ctx, chat.id))
 
 
 async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -965,7 +998,8 @@ async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     made = await _bracket_png(ctx, eid)
     try:
         if made:
-            await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML)
+            await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML,
+                                     **await game_kw(ctx, group))
     except TelegramError as e:
         log.warning("tabellone non inviato al gruppo %s: %s", group, e)
         await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
@@ -1329,6 +1363,44 @@ async def cmd_unmute(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, f"⚠️ Non riesco a smutare il gruppo: {escape(err)}" if err else "🔊 Gruppo riaperto.")
 
 
+async def cmd_poll_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/topic_sondaggi (admin, nel gruppo con i topic): scritto DENTRO un topic, da lì in poi copertina, sondaggi,
+    chiusura, classifiche, partite, tabellone e podio vanno in quel topic. /topic_sondaggi no = di nuovo nel generale.
+    Scritto nel generale senza argomenti mostra com'è impostato."""
+    chat = update.effective_chat
+    if chat.type == ChatType.PRIVATE:
+        await reply(update, "Scrivi /topic_sondaggi nel gruppo, <b>dentro il topic</b> in cui vuoi i sondaggi.")
+        return
+    if not is_admin(update, ctx):
+        return
+    d = db(ctx)
+    arg = ctx.args[0].lower() if ctx.args else ""
+    here = here_kw(update).get("message_thread_id")
+    current = await poll_topic(ctx, chat.id)
+    if arg in ("no", "off", "generale"):
+        await d.delete_setting(_poll_topic_key(chat.id))
+        text = ("✅ Topic sondaggi tolto: da ora sondaggi e classifiche vanno nel topic generale "
+                "(e durante l'invio il gruppo viene di nuovo mutato).")
+    elif here:
+        await d.set_setting(_poll_topic_key(chat.id), str(here))
+        text = ("✅ Topic sondaggi impostato: da ora copertina, sondaggi, messaggio di chiusura, classifiche, "
+                "partite, tabellone e podio vanno in <b>questo topic</b>.\n"
+                "Il gruppo non viene più mutato durante l'invio: chiudi il topic agli utenti da Telegram.\n"
+                "Per tornare al generale: <code>/topic_sondaggi no</code>")
+    else:
+        text = ((f"📌 Topic sondaggi attuale: n. {current}." if current else "📌 Nessun topic sondaggi impostato.")
+                + "\nPer sceglierlo scrivi <code>/topic_sondaggi</code> <b>dentro il topic</b> dei sondaggi; "
+                  "<code>/topic_sondaggi no</code> per usare il generale.")
+    try:  # il comando sparisce dal gruppo, la conferma arriva in privato
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+    try:
+        await ctx.bot.send_message(update.effective_user.id, text, parse_mode=ParseMode.HTML)
+    except (Forbidden, BadRequest):  # admin anonimo o chat privata mai aperta col bot
+        await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, **here_kw(update))
+
+
 # ---------------------------------------------------------------- step 2: /lancia_sondaggi
 
 async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1374,11 +1446,14 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     except TelegramError:
         pass
 
+    topic = await game_kw(ctx, chat.id)
     prev_perms = mute_err = None
     if not missing_only:  # per pochi sondaggi mancanti non si muta (e non si toccano i permessi salvati)
-        prev_perms, mute_err = await mute_group(ctx.bot, chat.id)
-        if prev_perms:
-            await d.save_permissions(sid, prev_perms)
+        # Con il topic sondaggi (chiuso agli utenti) non si muta: muterebbe anche il topic generale.
+        if not topic:
+            prev_perms, mute_err = await mute_group(ctx.bot, chat.id)
+            if prev_perms:
+                await d.save_permissions(sid, prev_perms)
         await d.mark_launched(sid, chat.id)
 
         event = await d.get_event(s.event_id) if s.event_id else None
@@ -1406,10 +1481,10 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
                    f"I sondaggi si chiudono alle <b>{closes.astimezone(c.tz):%H:%M}</b>.")
         try:
             await ctx.bot.send_photo(chat.id, images.cover_image(c.cover_title, s.name, lines),
-                                     caption=caption, parse_mode=ParseMode.HTML)
+                                     caption=caption, parse_mode=ParseMode.HTML, **topic)
         except TelegramError as e:
             log.warning("copertina non inviata: %s", e)
-            await ctx.bot.send_message(chat.id, caption, parse_mode=ParseMode.HTML)
+            await ctx.bot.send_message(chat.id, caption, parse_mode=ParseMode.HTML, **topic)
 
     failed, timed_out = [], False
     for m in matches:
@@ -1457,7 +1532,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await ctx.bot.send_message(update.effective_user.id, "\n".join(report))
     except (Forbidden, BadRequest):  # admin anonimo o chat privata mai aperta col bot
         if failed or mute_err:
-            await ctx.bot.send_message(chat.id, "\n".join(report))
+            await ctx.bot.send_message(chat.id, "\n".join(report), **here_kw(update))
 
 
 async def _send_match_poll(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m: Match, closes: datetime) -> None:
@@ -1467,6 +1542,7 @@ async def _send_match_poll(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m: Matc
     secs = (closes - now_utc()).total_seconds()
     if 5 <= secs <= 600:
         kw["close_date"] = closes
+    kw.update(await game_kw(ctx, chat_id))
     msg = await ctx.bot.send_poll(
         chat_id,
         question=_poll_question(m),
@@ -1553,7 +1629,7 @@ async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: boo
     try:
         await ctx.bot.send_message(
             s.chat_id, f"🔒 Sondaggi di <b>{escape(s.name)}</b> chiusi. Voti registrati: {n}.\n"
-                       f"Buon divertimento! 🎯{late}", parse_mode=ParseMode.HTML)
+                       f"Buon divertimento! 🎯{late}", parse_mode=ParseMode.HTML, **await game_kw(ctx, s.chat_id))
     except TelegramError:
         log.exception("messaggio di chiusura fallito")
 
@@ -1987,7 +2063,7 @@ async def cb_publish(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         return
     await q.answer()
     await q.edit_message_reply_markup(None)
-    await ask_ranking_options(ctx, q.message.chat.id, "s", s.id)
+    await ask_ranking_options(ctx, q.message.chat.id, "s", s.id, **here_kw(update))
 
 
 # ---------------------------------------------------------------- cerca risultati (TheSportsDB)
@@ -2735,8 +2811,10 @@ def medals_text(medals: list[int] | None, compact: bool) -> str:
 
 async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session: Session | None = None,
                        event: Event | None = None, phase: Phase | None = None, scope_chat: int | None = None,
-                       text_only: bool = False, tag: bool = True) -> None:
-    """tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
+                       text_only: bool = False, tag: bool = True, thread_id: int | None = None) -> None:
+    """thread_id: topic del gruppo in cui mandarla (None = generale o chat senza topic).
+
+    tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
 
     Classifiche di fase ed evento: accanto al nome le medaglie vinte nelle giornate concluse."""
     c, d = cfg(ctx), db(ctx)
@@ -2769,6 +2847,7 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
               if medal_mode is not None else [""] * len(rows))
     footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n\n"
+    topic = {"message_thread_id": thread_id} if thread_id else {}
 
     async def send_text(intro: str = head) -> None:
         lines = [_rank_line(*row[:5]) + (f"   {m}" if m else "") for row, m in zip(table, medals)] \
@@ -2776,10 +2855,10 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
             if chunk and len(chunk) + len(line) > 3900:
-                await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML)
+                await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic)
                 chunk = ""
             chunk += line + "\n"
-        await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML)
+        await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic)
 
     if text_only:
         await send_text()
@@ -2791,12 +2870,12 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         pngs = [images.ranking_image(title if len(pages) == 1 else f"{title} ({i + 1}/{len(pages)})",
                                      subtitle, page, footer) for i, page in enumerate(pages)]
         if len(pngs) == 1:
-            await ctx.bot.send_photo(chat_id, pngs[0], caption=intro, parse_mode=ParseMode.HTML)
+            await ctx.bot.send_photo(chat_id, pngs[0], caption=intro, parse_mode=ParseMode.HTML, **topic)
         else:
             for start in range(0, len(pngs), 10):  # un album Telegram contiene al massimo 10 foto
                 await ctx.bot.send_media_group(chat_id, [
                     InputMediaPhoto(png, caption=intro if start + j == 0 else None, parse_mode=ParseMode.HTML)
-                    for j, png in enumerate(pngs[start:start + 10])])
+                    for j, png in enumerate(pngs[start:start + 10])], **topic)
     except TelegramError:
         log.exception("invio immagine classifica fallito, ripiego sul testo")
         await send_text()
@@ -2821,10 +2900,10 @@ def _yes_no_kb(base: str) -> InlineKeyboardMarkup:
                                  [InlineKeyboardButton("Annulla", callback_data="rk:x")]])
 
 
-async def ask_ranking_options(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, kind: str, ref_id: int) -> None:
+async def ask_ranking_options(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, kind: str, ref_id: int, **kw) -> None:
     """Domanda 1 del flusso admin: immagine sì/no."""
     await ctx.bot.send_message(chat_id, "📊 Classifica pronta.\n\n<b>1/2</b> Metto l'immagine?",
-                               parse_mode=ParseMode.HTML, reply_markup=_yes_no_kb(f"rk:{kind}:{ref_id}"))
+                               parse_mode=ParseMode.HTML, reply_markup=_yes_no_kb(f"rk:{kind}:{ref_id}"), **kw)
 
 
 async def _start_ranking_flow(update: Update, ctx: ContextTypes.DEFAULT_TYPE, kind: str, ref_id: int) -> None:
@@ -2834,7 +2913,7 @@ async def _start_ranking_flow(update: Update, ctx: ContextTypes.DEFAULT_TYPE, ki
             await update.effective_message.delete()
         except TelegramError:
             pass
-    await ask_ranking_options(ctx, chat.id, kind, ref_id)
+    await ask_ranking_options(ctx, chat.id, kind, ref_id, **here_kw(update))
 
 
 async def _ranking_target(ctx: ContextTypes.DEFAULT_TYPE, kind: str, ref_id: int) -> dict | None:
@@ -2890,7 +2969,8 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.message.delete()
         except (TelegramError, AttributeError):
             await q.edit_message_text("📣 Classifica pubblicata.")
-        await send_ranking(ctx, chat_id, scope_chat=chat_id if kind == "g" else None, **opts)
+        await send_ranking(ctx, chat_id, scope_chat=chat_id if kind == "g" else None,
+                           thread_id=await poll_topic(ctx, chat_id), **opts)
         return
     group = await _ranking_group(ctx, target)
     if go:
@@ -2899,7 +2979,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await q.answer("Mando…")
         try:
-            await send_ranking(ctx, group, **opts)
+            await send_ranking(ctx, group, thread_id=await poll_topic(ctx, group), **opts)
         except TelegramError as e:
             log.warning("classifica non inviata al gruppo %s: %s", group, e)
             await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo.")
@@ -2927,7 +3007,7 @@ async def cmd_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     # Nel gruppo: tutte le giornate lanciate in quel gruppo. In privato: tutte le giornate.
     scope = None if chat.type == ChatType.PRIVATE else chat.id
     notag = _is_txt_command(update)
-    await send_ranking(ctx, chat.id, scope_chat=scope, text_only=pop_txt_flag(ctx) or notag, tag=not notag)
+    await send_ranking(ctx, chat.id, scope_chat=scope, text_only=pop_txt_flag(ctx) or notag, tag=not notag, thread_id=here_kw(update).get("message_thread_id"))
 
 
 async def cmd_ranking_session(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2949,7 +3029,7 @@ async def cmd_ranking_session(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     if is_admin(update, ctx):
         await _start_ranking_flow(update, ctx, "s", s.id)
         return
-    await send_ranking(ctx, chat.id, session=s, text_only=text_only, tag=not notag)
+    await send_ranking(ctx, chat.id, session=s, text_only=text_only, tag=not notag, thread_id=here_kw(update).get("message_thread_id"))
 
 
 async def cmd_ranking_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2964,7 +3044,7 @@ async def cmd_ranking_event(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     if is_admin(update, ctx):
         await _start_ranking_flow(update, ctx, "e", ev.id)
         return
-    await send_ranking(ctx, update.effective_chat.id, event=ev, text_only=text_only, tag=not notag)
+    await send_ranking(ctx, update.effective_chat.id, event=ev, text_only=text_only, tag=not notag, thread_id=here_kw(update).get("message_thread_id"))
 
 
 async def cmd_ranking_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -2984,7 +3064,7 @@ async def cmd_ranking_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
     if is_admin(update, ctx):
         await _start_ranking_flow(update, ctx, "f", ph.id)
         return
-    await send_ranking(ctx, update.effective_chat.id, phase=ph, text_only=text_only, tag=not notag)
+    await send_ranking(ctx, update.effective_chat.id, phase=ph, text_only=text_only, tag=not notag, thread_id=here_kw(update).get("message_thread_id"))
 
 
 # ---------------------------------------------------------------- fasi
@@ -3072,7 +3152,7 @@ def _event_dates_label(start: datetime | None, end: datetime | None, tz) -> str:
     return f"{a:%d/%m/%Y}" if a.date() == b.date() else f"{a:%d/%m/%Y} – {b:%d/%m/%Y}"
 
 
-async def send_final_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, ev: Event) -> None:
+async def send_final_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, ev: Event, **kw) -> None:
     """Immagine del podio (1° al centro, 2° a sinistra, 3° a destra) + didascalia con i nomi."""
     c, d = cfg(ctx), db(ctx)
     plain = await d.ranking(event_id=ev.id, tag=False)
@@ -3093,7 +3173,7 @@ async def send_final_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, ev: E
         lines.append(f"{medals[i]} {names} – <b>{st[0].points}</b> punti")
     if not steps:
         lines.append("Nessun punto ancora.")
-    await ctx.bot.send_photo(chat_id, png, caption="\n".join(lines), parse_mode=ParseMode.HTML)
+    await ctx.bot.send_photo(chat_id, png, caption="\n".join(lines), parse_mode=ParseMode.HTML, **kw)
 
 
 async def cmd_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3107,12 +3187,14 @@ async def cmd_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         return
     chat = update.effective_chat
     if chat.type != ChatType.PRIVATE:
-        if is_admin(update, ctx):
+        if is_admin(update, ctx):  # l'admin la pubblica nel topic sondaggi, se c'è
             try:
                 await update.effective_message.delete()
             except TelegramError:
                 pass
-        await send_final_ranking(ctx, chat.id, ev)
+            await send_final_ranking(ctx, chat.id, ev, **await game_kw(ctx, chat.id))
+        else:
+            await send_final_ranking(ctx, chat.id, ev, **here_kw(update))
         return
     await send_final_ranking(ctx, chat.id, ev)
     if not is_admin(update, ctx):
@@ -3142,7 +3224,7 @@ async def cb_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     await q.answer("Mando…")
     try:
-        await send_final_ranking(ctx, group, ev)
+        await send_final_ranking(ctx, group, ev, **await game_kw(ctx, group))
     except TelegramError as e:
         log.warning("classifica finale non inviata al gruppo %s: %s", group, e)
         await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo.")
@@ -4094,6 +4176,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("lancia_sondaggi", cmd_launch))
     app.add_handler(CommandHandler("muta", cmd_mute))
     app.add_handler(CommandHandler("smuta", cmd_unmute))
+    app.add_handler(CommandHandler("topic_sondaggi", cmd_poll_topic))
     app.add_handler(CommandHandler("membri", cmd_members))
     app.add_handler(CommandHandler(["risultati_giornata", "risultati_sessione"], cmd_results))
     app.add_handler(CommandHandler("risultato_partita", cmd_match_result))

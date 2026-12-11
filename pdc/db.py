@@ -301,6 +301,9 @@ class DB:
             "INSERT INTO bot_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = $2",
             key, value)
 
+    async def delete_setting(self, key: str) -> None:
+        await self.pool.execute("DELETE FROM bot_settings WHERE key = $1", key)
+
     async def set_event_rules(self, event_id: int, rules: str) -> None:
         await self.pool.execute("UPDATE events SET rules = $2 WHERE id = $1", event_id, rules)
 
