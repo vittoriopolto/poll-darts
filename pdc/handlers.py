@@ -11,7 +11,7 @@ import warnings
 from datetime import datetime, timedelta, timezone
 from html import escape
 
-from telegram import (ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update)
+from telegram import (ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, InputMediaPhoto, Update)
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
 from telegram.error import BadRequest, ChatMigrated, Forbidden, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
@@ -1009,9 +1009,12 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         await q.edit_message_text("🏆 Tabellone aggiornato:")
         made = await _bracket_png(ctx, s.event_id) if s.event_id else None
         if made:
-            png, caption = made
-            await ctx.bot.send_photo(chat_id, png, caption=caption, parse_mode=ParseMode.HTML)
-            with_bracket = True
+            try:
+                await _send_bracket(ctx, chat_id, made)
+                with_bracket = True
+            except TelegramError as e:
+                log.warning("anteprima tabellone non inviata: %s", e)
+                await ctx.bot.send_message(chat_id, f"⚠️ Non riesco a mandare il tabellone: {escape(str(e))}")
         else:
             await ctx.bot.send_message(chat_id, "Nessun tabellone per questo evento (vedi /tabellone_imposta).")
     else:
@@ -1048,7 +1051,7 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         if "b" in what and s.event_id:
             made = await _bracket_png(ctx, s.event_id)
             if made:
-                await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML, **topic)
+                await _send_bracket(ctx, group, made, **topic)
                 sent.append("tabellone" if sent else "Tabellone")
     except TelegramError as e:
         log.warning("elenco partite/tabellone non inviato al gruppo %s: %s", group, e)
@@ -1058,6 +1061,21 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
 
 
 # ---------------------------------------------------------------- tabellone
+
+BRACKET_TIMEOUT = 120  # il tabellone del Mondiale è un'immagine grande: upload lento su Render
+
+
+async def _send_bracket(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, made: tuple[bytes, str], **kw) -> None:
+    """Manda l'immagine del tabellone; se Telegram non la accetta come foto, la manda come file (piena risoluzione)."""
+    png, caption = made
+    t = dict(read_timeout=BRACKET_TIMEOUT, write_timeout=BRACKET_TIMEOUT, connect_timeout=30, pool_timeout=30)
+    try:
+        await ctx.bot.send_photo(chat_id, png, caption=caption, parse_mode=ParseMode.HTML, **t, **kw)
+    except BadRequest as e:  # es. foto troppo grande per Telegram
+        log.warning("tabellone come foto non riuscito (%s), lo mando come file", e)
+        await ctx.bot.send_document(chat_id, InputFile(png, filename="tabellone.png"), caption=caption,
+                                    parse_mode=ParseMode.HTML, **t, **kw)
+
 
 async def _bracket_png(ctx: ContextTypes.DEFAULT_TYPE, event_id: int) -> tuple[bytes, str] | None:
     """Immagine del tabellone dell'evento con i risultati salvati, e la didascalia. None se non c'è tabellone."""
@@ -1145,11 +1163,21 @@ async def bracket_set_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
 
 
 async def _send_bracket_preview(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, event_id: int) -> None:
-    made = await _bracket_png(ctx, event_id)
+    try:
+        made = await _bracket_png(ctx, event_id)
+    except Exception as e:  # noqa: BLE001 - meglio dirlo all'admin che restare muti
+        log.exception("tabellone: immagine non creata")
+        await ctx.bot.send_message(chat_id, f"⚠️ Non riesco a disegnare il tabellone: {escape(str(e))}")
+        return
     if not made:
         await ctx.bot.send_message(chat_id, "Nessun tabellone per questo evento: crealo con /tabellone_imposta.")
         return
-    await ctx.bot.send_photo(chat_id, made[0], caption=made[1], parse_mode=ParseMode.HTML)
+    try:
+        await _send_bracket(ctx, chat_id, made)
+    except TelegramError as e:
+        log.warning("anteprima tabellone non inviata: %s", e)
+        await ctx.bot.send_message(chat_id, f"⚠️ Non riesco a mandare l'anteprima del tabellone: {escape(str(e))}")
+        return
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("📣 Sì, manda nel gruppo", callback_data=f"tbg:{event_id}"),
                                 InlineKeyboardButton("No", callback_data="tbg:no")]])
     await ctx.bot.send_message(chat_id, "Lo mando nel gruppo?", reply_markup=kb)
@@ -1173,8 +1201,10 @@ async def cmd_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         pass
     made = await _bracket_png(ctx, ev.id)
     if made:
-        await ctx.bot.send_photo(chat.id, made[0], caption=made[1], parse_mode=ParseMode.HTML,
-                                 **await matches_kw(ctx, chat.id))
+        try:
+            await _send_bracket(ctx, chat.id, made, **await matches_kw(ctx, chat.id))
+        except TelegramError as e:
+            log.warning("tabellone non inviato nel gruppo %s: %s", chat.id, e)
 
 
 async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1204,8 +1234,7 @@ async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     made = await _bracket_png(ctx, eid)
     try:
         if made:
-            await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML,
-                                     **await matches_kw(ctx, group))
+            await _send_bracket(ctx, group, made, **await matches_kw(ctx, group))
     except TelegramError as e:
         log.warning("tabellone non inviato al gruppo %s: %s", group, e)
         await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo." + send_error_hint(e))
