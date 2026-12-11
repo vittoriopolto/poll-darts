@@ -294,18 +294,45 @@ async def cmd_notify(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- statistiche admin (/stats)
 
+def _short_dt(dt: datetime, tz) -> str:
+    """'ven 11/12 20:15' (senza anno, per /stats)."""
+    giorni = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+    d = dt.astimezone(tz)
+    return f"{giorni[d.weekday()]} {d:%d/%m %H:%M}"
+
+
 def _pct_split(m: Match, counts: dict[int, int], top: int = 4) -> str:
-    """'Littler 80% · Humphries 20%' (per il sondaggio vincitore solo i primi, poi 'altri')."""
+    """Percentuali nell'ordine delle opzioni: '36% – 64%' (extra: '37% – 63% · pari 0%').
+    Sondaggio vincitore: 'Littler 40% · Humphries 20% · altri 30%' (solo i primi)."""
     total = sum(counts.values())
     if not total:
         return ""
-    n_opt = len(m.options) if m.options else 2
-    items = [(m.option_name(i), counts.get(i, 0)) for i in range(1, n_opt + 1)]
+    pct = lambda c: f"{round(c * 100 / total)}%"
     if m.is_winner_poll:
-        items = sorted((it for it in items if it[1]), key=lambda it: -it[1])
+        items = sorted(((m.option_name(i), counts.get(i, 0)) for i in range(1, len(m.options) + 1)),
+                       key=lambda it: -it[1])
+        items = [it for it in items if it[1]]
         rest = sum(c for _, c in items[top:])
         items = items[:top] + ([("altri", rest)] if rest else [])
-    return " · ".join(f"{escape(name)} {round(c * 100 / total)}%" for name, c in items)
+        return " · ".join(f"{escape(_split_flag(name)[1])} {pct(c)}" for name, c in items)
+    out = f"{pct(counts.get(1, 0))} – {pct(counts.get(2, 0))}"
+    if m.options and len(m.options) > 2:
+        out += f" · pari {pct(counts.get(3, 0))}"
+    return out
+
+
+def _poll_stats_lines(m: Match, counts: dict[int, int]) -> list[str]:
+    """Righe di un sondaggio in /stats: titolo della partita in grassetto, poi voti e percentuali."""
+    n = sum(counts.values())
+    votes = f"{n} vot{'o' if n == 1 else 'i'}" + (" ⚠️" if not n else "")
+    split = _pct_split(m, counts)
+    if m.is_extra:
+        return [f"{m.extra_title()} · {votes}" + (f" · {split}" if split else "")]
+    if m.is_winner_poll:
+        lines = [f"<b>{m.position}. {escape(WINNER_LABEL)}</b>", f"🗳 {votes}"]
+        return lines + ([split] if split else [])
+    title = f"{escape(_split_flag(m.player1)[1])} - {escape(_split_flag(m.player2)[1])}"
+    return [f"<b>{m.position}. {title}</b>", f"🗳 {votes}" + (f" · {split}" if split else "")]
 
 
 def _split_chunks(text: str, limit: int = 3800) -> list[str]:
@@ -323,7 +350,7 @@ async def stats_text(ctx: ContextTypes.DEFAULT_TYPE, session_id: int | None = No
     """Testo di /stats: ultima giornata lanciata (o quella indicata), giornate da lanciare, evento, generale."""
     c = cfg(ctx)
     d = db(ctx)
-    out = ["📊 <b>Statistiche</b>"]
+    out = ["📊 <b>STATISTICHE</b>"]
     s = await d.get_session(session_id) if session_id else await d.latest_launched_session()
     if session_id and not s:
         return f"Giornata #{session_id} non trovata (vedi /giornate)."
@@ -331,80 +358,82 @@ async def stats_text(ctx: ContextTypes.DEFAULT_TYPE, session_id: int | None = No
         matches = await d.get_matches(s.id)
         published = [m for m in matches if m.poll_id]
         missing = len(matches) - len(published)
-        out += ["", f"<b>#{s.id} {escape(s.name)}</b> – {fmt_dt(s.starts_at, c.tz)}"]
+        out += ["", f"📅 <b>Giornata #{s.id}</b>", escape(s.name), f"⏰ Inizio: {_short_dt(s.starts_at, c.tz)}"]
         if not s.launched_at:
-            out.append(f"📝 Non ancora lanciata: {len(matches)} sondaggi pronti.")
+            out.append(f"📝 Non ancora lanciata · {len(matches)} sondaggi pronti")
         elif s.closed_at:
-            out.append(f"🔒 Sondaggi <b>chiusi</b>: {len(published)} (chiusi {fmt_dt(s.closed_at, c.tz)})")
+            out.append(f"🔒 <b>{len(published)} sondaggi chiusi</b> ({_short_dt(s.closed_at, c.tz)})")
         else:
-            out.append(f"🟢 Sondaggi <b>aperti</b>: {len(published)} · chiudono {fmt_dt(close_time(s, c), c.tz)}")
+            out.append(f"🟢 <b>{len(published)} sondaggi aperti</b>")
+            out.append(f"⏳ Chiudono: {_short_dt(close_time(s, c), c.tz)}")
         if s.launched_at and missing:
             out.append(f"⚠️ {missing} non pubblicat{'o' if missing == 1 else 'i'}: nel gruppo "
                        f"<code>/lancia_sondaggi {s.id} mancanti</code>")
         if s.launched_at:
             vs = await d.session_voter_stats(s.id)
-            line = f"👥 Votanti: <b>{vs['voters']}</b>"
+            out += ["", f"👥 <b>Votanti: {vs['voters']}</b>"]
             prev = await d.previous_launched_session(s.id)
             if prev:
                 pv = await d.session_voters(prev.id)
                 diff = vs["voters"] - pv
-                line += f" ({'+' if diff > 0 else ''}{diff} rispetto alla #{prev.id}, che ne aveva {pv})"
-            out.append(line)
+                out.append(f"• {'+' if diff > 0 else ''}{diff} rispetto alla #{prev.id} ({pv})")
             if published:
-                out.append(f"✅ Hanno votato tutti i {len(published)} sondaggi: <b>{vs['all_polls']}</b>")
-            out.append(f"🆕 Al primo voto in assoluto: <b>{vs['first_time']}</b>")
+                out.append(f"• {vs['all_polls']} hanno votato tutti i {len(published)} sondaggi")
+            out.append(f"• {vs['first_time']} al primo voto in assoluto")
             if s.chat_id:
                 members = await d.count_members(s.chat_id)
                 if members:
-                    out.append(f"📈 Partecipazione: {round(vs['voters'] * 100 / members)}% dei {members} "
-                               f"membri visti dal bot nel gruppo")
+                    out.append(f"• {round(vs['voters'] * 100 / members)}% dei {members} membri visti dal bot")
             breakdown = await d.vote_breakdown(s.id)
             if published:
-                out += ["", "🗳️ <b>Voti per sondaggio</b>"]
+                out += ["", "🗳 <b>Voti per sondaggio</b>"]
                 for m in published:
-                    counts = breakdown.get(m.id, {})
-                    split = _pct_split(m, counts)
-                    indent = "      " if m.is_extra else ""
-                    name = m.extra_title() if m.is_extra else f"{m.position}. {escape(m.label())}"
-                    out.append(f"{indent}{name}: <b>{sum(counts.values())}</b>" + (f" · {split}" if split else ""))
+                    if not m.is_extra:
+                        out.append("")
+                    out += _poll_stats_lines(m, breakdown.get(m.id, {}))
     else:
         out += ["", "Nessuna giornata lanciata finora."]
 
     others = [o for o in await d.open_sessions() if not s or o.id != s.id]
     if others:
-        out += ["", "🟢 <b>Altre giornate con sondaggi aperti</b>"]
-        out += [f"• #{o.id} {escape(o.name)} – chiudono {fmt_dt(close_time(o, c), c.tz)}" for o in others]
+        out += ["", "🟢 <b>Altre giornate aperte</b>"]
+        out += [f"• #{o.id} · chiudono {_short_dt(close_time(o, c), c.tz)}" for o in others]
 
     pending = await d.pending_sessions()
     out.append("")
     if pending:
         n_polls = sum(p for _, p, _ in pending)
         n_extra = sum(e for _, _, e in pending)
-        out.append(f"📝 <b>Pronti da lanciare</b>: {len(pending)} giornat{'a' if len(pending) == 1 else 'e'} · "
-                   f"{n_polls} sondaggi" + (f" (di cui {n_extra} domande extra)" if n_extra else ""))
+        out.append(f"📝 <b>Da lanciare: {len(pending)} giornat{'a' if len(pending) == 1 else 'e'}</b>")
+        out.append(f"{n_polls} sondaggi" + (f", di cui {n_extra} extra" if n_extra else ""))
         for ps, polls, extras in pending[:10]:
-            out.append(f"• #{ps.id} {escape(ps.name)} – {fmt_dt(ps.starts_at, c.tz)} · {polls} sondaggi"
+            out.append(f"• #{ps.id} · {_short_dt(ps.starts_at, c.tz)} · {polls} sondaggi"
                        + (f" ({extras} extra)" if extras else ""))
         if len(pending) > 10:
             out.append(f"… e altre {len(pending) - 10} (vedi /giornate)")
     else:
-        out.append("📝 <b>Pronti da lanciare</b>: nessuna giornata. Creane una con /crea_giornata")
+        out.append("📝 <b>Da lanciare</b>: nessuna giornata. Creane una con /crea_giornata")
 
     todo = await d.missing_results()
     if todo:
-        out += ["", "✏️ <b>Risultati da inserire</b> (sondaggi già chiusi)"]
-        out += [f"• #{sid} {escape(name)}: {n} – <code>/risultati_giornata {sid}</code>" for sid, name, n in todo[:10]]
+        out += ["", "✏️ <b>Risultati da inserire</b>"]
+        out += [f"• #{sid}: {n} – <code>/risultati_giornata {sid}</code>" for sid, name, n in todo[:10]]
 
     ev = await d.active_event()
     if ev:
         es = await d.event_voter_stats(ev.id)
-        out += ["", f"🏆 <b>Evento in corso</b>: {escape(ev.name)}",
-                f"{es['launched']} giornate lanciate · {es['voters']} votanti diversi · {es['votes']} voti"]
+        out += ["", f"🏆 <b>{escape(ev.name)}</b>",
+                f"• {es['launched']} giornat{'a' if es['launched'] == 1 else 'e'} lanciat{'a' if es['launched'] == 1 else 'e'}",
+                f"• {es['voters']} votanti diversi",
+                f"• {es['votes']} voti"]
 
     g = await d.global_stats()
     out += ["", "🌍 <b>In generale</b>",
-            f"{g['users']} utenti conosciuti dal bot · {g['voters']} hanno votato almeno una volta · {g['votes']} voti",
-            f"🔔 Notifiche sondaggi attive: {g['notify']} · senza tag @ in classifica: {g['no_tag']}"]
+            f"• {g['users']} utenti conosciuti dal bot",
+            f"• {g['voters']} hanno votato almeno una volta",
+            f"• {g['votes']} voti in totale",
+            f"• 🔔 {g['notify']} con le notifiche sondaggi",
+            f"• {g['no_tag']} senza tag @ in classifica"]
     return "\n".join(out)
 
 
