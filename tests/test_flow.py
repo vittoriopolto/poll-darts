@@ -66,6 +66,9 @@ class FakeBot:
     async def stop_poll(self, chat_id, message_id, **kw):
         self._log("stop", chat_id, message_id)
 
+    async def delete_message(self, chat_id, message_id, **kw):
+        self._log("delete", chat_id, message_id)
+
 
 def make_ctx(bot, cfg, database, args=()):
     return NS(application=NS(bot_data={"cfg": cfg, "db": database}), bot=bot, args=list(args), user_data={})
@@ -1726,3 +1729,103 @@ async def scenario_poll_notify():
 
 def test_poll_notify():
     asyncio.run(scenario_poll_notify())
+
+
+async def scenario_edit_exclude():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    sid = await database.create_session("Giorno 1", datetime.now(TZ) + timedelta(hours=3), ADMIN,
+                                        [("Littler", "Humprhies"), ("Price", "Wade")], winner_poll=True)
+    m1, m2, wm = await database.get_matches(sid)
+    assert (await database.set_extra(m1.id, "180", True)) == "added"
+
+    # prima del lancio: corregge e basta, niente domanda di rilancio
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_edit_match(upd, make_ctx(bot, cfg, database, [str(m1.id)]))
+    assert f"/modifica_partita {m1.id} Littler - Humprhies" in rep[0]
+    upd, rep = make_update(markups=markups)
+    await h.cmd_edit_match(upd, make_ctx(bot, cfg, database, [str(m1.id), "Littler", "-", "Humphries"]))
+    assert "ora: <b>1. Littler - Humphries</b>" in rep[0] and "non è ancora pubblicato" in rep[0], rep
+    assert markups[-1] is None
+    fam = await database.match_family(m1.id)
+    assert fam[0].player2 == "Humphries" and fam[1].options == ["Littler", "Humphries", "Pareggio"]
+    assert (await database.get_match(wm.id)).options == ["Littler", "Humphries", "Price", "Wade"]
+    upd, rep = make_update()
+    await h.cmd_edit_match(upd, make_ctx(bot, cfg, database, [str(wm.id), "A", "-", "B"]))
+    assert "vince l'evento" in rep[0]
+
+    # lancio e voti
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    m1, ex, m2, wm = await database.get_matches(sid)
+    for u in (222, 333):
+        await h.on_poll_answer(vote(m1.poll_id, u, [0]), make_ctx(bot, cfg, database))
+        await h.on_poll_answer(vote(ex.poll_id, u, [1]), make_ctx(bot, cfg, database))
+        await h.on_poll_answer(vote(m2.poll_id, u, [1]), make_ctx(bot, cfg, database))
+        await h.on_poll_answer(vote(wm.poll_id, u, [1]), make_ctx(bot, cfg, database))
+
+    # giocatore sbagliato: Wade -> Clayton, il sondaggio è nel gruppo e chiede se rilanciare
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_edit_match(upd, make_ctx(bot, cfg, database, [str(m2.id), "Price - Clayton"]))
+    assert "rilanciare" in rep[0] and "<b>2</b> voti" in rep[0], rep
+    assert [b.callback_data for b in markups[-1].inline_keyboard[0]] == [f"mp:{m2.id}:yes", f"mp:{m2.id}:no"]
+    assert (await database.get_match(wm.id)).options == ["Littler", "Humphries", "Price", "Clayton"]
+    # «No»: tutto resta com'è
+    upd, edits = make_cb(f"mp:{m2.id}:no")
+    await h.cb_edit_match(upd, make_ctx(bot, cfg, database))
+    assert "nessun rilancio" in edits[0] and await database.match_votes(m2.id) == 2
+    # «Sì»: vecchio sondaggio cancellato, voti cancellati, nuovo sondaggio con i nomi giusti
+    n = len(bot.calls)
+    upd, edits = make_cb(f"mp:{m2.id}:yes")
+    await h.cb_edit_match(upd, make_ctx(bot, cfg, database))
+    assert "1/1 pubblicati, 2 voti vecchi cancellati" in edits[0], edits
+    new = bot.calls[n:]
+    assert ("delete", (GROUP, m2.poll_message_id), {}) in new
+    assert [c[1][1:3] for c in new if c[0] == "poll"] == [("Price - Clayton", ["Price", "Clayton"])]
+    m2b = await database.get_match(m2.id)
+    assert m2b.poll_id and m2b.poll_id != m2.poll_id and await database.match_votes(m2.id) == 0
+    st, _ = await database.record_vote(m2.poll_id, 222, 1, datetime.now(timezone.utc))
+    assert st == "unknown_poll"  # i voti sul vecchio sondaggio non contano più
+    await h.on_poll_answer(vote(m2b.poll_id, 222, [1]), make_ctx(bot, cfg, database))
+    assert await database.match_votes(m2.id) == 1
+
+    # rilancio di una partita con domanda extra: escono entrambe
+    await h.cmd_edit_match(make_update()[0], make_ctx(bot, cfg, database, [str(m1.id), "Littler - Van Gerwen"]))
+    n = len(bot.calls)
+    upd, edits = make_cb(f"mp:{m1.id}:yes")
+    await h.cb_edit_match(upd, make_ctx(bot, cfg, database))
+    assert "2/2 pubblicati, 4 voti vecchi cancellati" in edits[0], edits
+    assert [c[1][1] for c in bot.calls[n:] if c[0] == "poll"] == ["Littler - Van Gerwen", "💯 Chi fa più 180? Littler - Van Gerwen"]
+
+    # /escludi_partita: conferma, poi voti cancellati e sondaggio chiuso; la partita resta
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_exclude_match(upd, make_ctx(bot, cfg, database, [str(wm.id)]))
+    assert "<b>2</b> voti" in rep[0] and "resta nel programma" in rep[0], rep
+    assert markups[-1].inline_keyboard[0][0].callback_data == f"esc:{wm.id}"
+    n = len(bot.calls)
+    upd, edits = make_cb(f"esc:{wm.id}")
+    await h.cb_exclude_match(upd, make_ctx(bot, cfg, database))
+    assert "cancellati 2 voti" in edits[0] and "chiuso" in edits[0], edits
+    assert bot.calls[n][0] == "stop"
+    assert await database.match_votes(wm.id) == 0 and await database.get_match(wm.id) is not None
+
+    # dopo la chiusura: niente rilancio, suggerisce /escludi_partita
+    await database.mark_closed(sid)
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_edit_match(upd, make_ctx(bot, cfg, database, [str(m2.id), "Price - Wade"]))
+    assert "già chiusi" in rep[0] and f"/escludi_partita {m2.id}" in rep[0] and markups[-1] is None
+    await database.close()
+
+
+def test_edit_exclude():
+    asyncio.run(scenario_edit_exclude())
