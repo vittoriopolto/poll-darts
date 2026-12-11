@@ -57,3 +57,13 @@ def test_image_chunks_even():
     assert sizes(31) == [16, 15] and sizes(50) == [25, 25] and sizes(60) == [30, 30]
     assert sizes(80) == [27, 27, 26] and sizes(91) == [23, 23, 23, 22]
     assert sum(chunks(list(range(80)), 30), []) == list(range(80))
+
+
+def test_send_error_hint():
+    from telegram.error import BadRequest, ChatMigrated
+    from pdc.handlers import send_error_hint
+    h = send_error_hint(BadRequest("Topic_closed"))
+    assert "Topic_closed" in h and "Gestisci topic" in h
+    assert "/topic_sondaggi" in send_error_hint(BadRequest("Message thread not found"))
+    assert "-100123" in send_error_hint(ChatMigrated(-100123))
+    assert "👉" not in send_error_hint(BadRequest("Boh"))

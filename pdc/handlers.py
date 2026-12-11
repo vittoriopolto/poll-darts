@@ -13,7 +13,7 @@ from html import escape
 
 from telegram import (ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update)
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
-from telegram.error import BadRequest, Forbidden, RetryAfter, TelegramError, TimedOut
+from telegram.error import BadRequest, ChatMigrated, Forbidden, RetryAfter, TelegramError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler,
                           ContextTypes, ConversationHandler, MessageHandler, PollAnswerHandler, filters)
 
@@ -100,6 +100,24 @@ def here_kw(update: Update) -> dict:
     if m is not None and getattr(m, "is_topic_message", False) and getattr(m, "message_thread_id", None):
         return {"message_thread_id": m.message_thread_id}
     return {}
+
+
+def send_error_hint(e: TelegramError) -> str:
+    """Spiegazione (con il testo di Telegram) di un invio al gruppo fallito, da mostrare all'admin."""
+    raw = str(e)
+    low = raw.lower()
+    if isinstance(e, ChatMigrated):
+        hint = f"il gruppo è stato convertito in supergruppo e ha un nuovo ID ({e.new_chat_id}): il bot usa ancora il vecchio."
+    elif "topic_closed" in low or "topic closed" in low:
+        hint = ("il topic sondaggi è chiuso e il bot non può scriverci. In Telegram: gruppo → Amministratori → bot → "
+                "attiva «Gestisci topic».")
+    elif "thread not found" in low or "topic_deleted" in low or "topic deleted" in low:
+        hint = "il topic sondaggi non esiste più: riscrivi /topic_sondaggi dentro il topic giusto."
+    elif "not enough rights" in low or "chat_write_forbidden" in low or isinstance(e, Forbidden):
+        hint = "il bot non ha il permesso di scrivere lì: deve essere admin del gruppo."
+    else:
+        hint = ""
+    return f"\nTelegram: {raw}" + (f"\n👉 {hint}" if hint else "")
 
 
 def parse_session_arg(ctx: ContextTypes.DEFAULT_TYPE) -> int | None:
@@ -846,7 +864,7 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
                 sent.append("tabellone" if sent else "Tabellone")
     except TelegramError as e:
         log.warning("elenco partite/tabellone non inviato al gruppo %s: %s", group, e)
-        await q.edit_message_text("⚠️ Non sono riuscito a mandarle nel gruppo.")
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarle nel gruppo." + send_error_hint(e))
         return
     await q.edit_message_text(f"📣 {' e '.join(sent) or 'Niente'} mandato nel gruppo.")
 
@@ -1002,7 +1020,7 @@ async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
                                      **await game_kw(ctx, group))
     except TelegramError as e:
         log.warning("tabellone non inviato al gruppo %s: %s", group, e)
-        await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo." + send_error_hint(e))
         return
     await q.edit_message_text("📣 Tabellone mandato nel gruppo.")
 
@@ -1486,7 +1504,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             log.warning("copertina non inviata: %s", e)
             await ctx.bot.send_message(chat.id, caption, parse_mode=ParseMode.HTML, **topic)
 
-    failed, timed_out = [], False
+    failed, timed_out, last_err = [], False, None
     for m in matches:
         try:
             await _send_match_poll(ctx, chat.id, m, closes)
@@ -1495,6 +1513,7 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             # lo stesso, e riprovare lo duplicherebbe.
             log.exception("send_poll fallito")
             timed_out = timed_out or isinstance(e, TimedOut)
+            last_err = e
             failed.append(f"{_num(m)}{m.label()}: {e}")
 
     if c.mute_mode != "chiusura" and prev_perms is not None:
@@ -1521,6 +1540,8 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         report.append(f"⚠️ Mute: {mute_err}\n(Il bot deve essere admin con il permesso 'Limitare utenti'.)")
     if failed:
         report.append("⚠️ Errori:\n" + "\n".join(failed))
+        if last_err is not None and "👉" in send_error_hint(last_err):
+            report.append(send_error_hint(last_err).split("\n👉 ", 1)[1])
         fix = []
         if timed_out:
             fix.append("«Timed out» = Telegram non ha risposto in tempo: il sondaggio potrebbe essere "
@@ -2982,7 +3003,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await send_ranking(ctx, group, thread_id=await poll_topic(ctx, group), **opts)
         except TelegramError as e:
             log.warning("classifica non inviata al gruppo %s: %s", group, e)
-            await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo.")
+            await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo." + send_error_hint(e))
             return
         await q.edit_message_text("📣 Classifica mandata nel gruppo.")
         return
@@ -3227,7 +3248,7 @@ async def cb_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         await send_final_ranking(ctx, group, ev, **await game_kw(ctx, group))
     except TelegramError as e:
         log.warning("classifica finale non inviata al gruppo %s: %s", group, e)
-        await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo.")
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo." + send_error_hint(e))
         return
     await q.edit_message_text("📣 Classifica finale mandata nel gruppo.")
 
@@ -3733,7 +3754,7 @@ async def cb_suggestions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
                                        reply_markup=_suggest_post_kb(ctx, post["button"]))
         except TelegramError as e:
             log.warning("messaggio suggerimenti non inviato al gruppo %s: %s", group, e)
-            await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
+            await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo." + send_error_hint(e))
             return
         ctx.user_data.pop("sg_post", None)
         await q.edit_message_text("📣 Mandato nel gruppo. Ogni suggerimento ti arriverà qui in privato.")
@@ -4026,7 +4047,7 @@ async def cb_about_post(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await _send_about_post(ctx, group)
     except TelegramError as e:
         log.warning("post quanti siamo non inviato al gruppo %s: %s", group, e)
-        await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo.")
+        await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo." + send_error_hint(e))
         return
     await q.edit_message_text("📣 Mandato nel gruppo. Le percentuali con /stats_chisiamo.")
 
