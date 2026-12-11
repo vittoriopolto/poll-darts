@@ -1901,6 +1901,28 @@ async def scenario_poll_topic():
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid2)]))
     assert [c[0] for c in bot.calls[n:]] == ["perms", "photo", "poll", "perms", "msg"]
     assert all("message_thread_id" not in c[2] for c in bot.calls[n:])
+
+    # /topic_partite: /partite nel gruppo va nel suo topic, senza le domande extra (in privato restano)
+    sid3 = await database.create_session("Giorno 3", start, ADMIN, [("G", "H")], event_id=eid)
+    m3 = (await database.get_matches(sid3))[0]
+    assert await database.set_extra(m3.id, "180", True) == "added"
+    private_text = await h._matches_text(make_ctx(bot, cfg, database), await database.get_session(sid3))
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_poll_topic(in_topic(upd), make_ctx(bot, cfg, database))
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_matches_topic(in_topic(upd, 88), make_ctx(bot, cfg, database))
+    assert "partite" in bot.calls[-1][1][1] and bot.calls[-1][1][0] == ADMIN
+    upd, edits = make_cb(f"ptg:{sid3}")
+    await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
+    sent = bot.calls[-1]
+    assert sent[0] == "msg" and sent[1][0] == GROUP and sent[2]["message_thread_id"] == 88, sent
+    assert "G" in sent[1][1] and sent[1][1] != private_text and len(sent[1][1]) < len(private_text)
+    # tolto /topic_partite si torna al topic sondaggi
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_matches_topic(upd, make_ctx(bot, cfg, database, ["no"]))
+    upd, edits = make_cb(f"ptg:{sid3}")
+    await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
+    assert bot.calls[-1][2]["message_thread_id"] == TOPIC
     await database.close()
 
 
