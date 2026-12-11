@@ -292,6 +292,146 @@ async def cmd_notify(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, _notify_report(sent, failed))
 
 
+# ---------------------------------------------------------------- statistiche admin (/stats)
+
+def _pct_split(m: Match, counts: dict[int, int], top: int = 4) -> str:
+    """'Littler 80% · Humphries 20%' (per il sondaggio vincitore solo i primi, poi 'altri')."""
+    total = sum(counts.values())
+    if not total:
+        return ""
+    n_opt = len(m.options) if m.options else 2
+    items = [(m.option_name(i), counts.get(i, 0)) for i in range(1, n_opt + 1)]
+    if m.is_winner_poll:
+        items = sorted((it for it in items if it[1]), key=lambda it: -it[1])
+        rest = sum(c for _, c in items[top:])
+        items = items[:top] + ([("altri", rest)] if rest else [])
+    return " · ".join(f"{escape(name)} {round(c * 100 / total)}%" for name, c in items)
+
+
+def _split_chunks(text: str, limit: int = 3800) -> list[str]:
+    out, cur = [], ""
+    for line in text.split("\n"):
+        if cur and len(cur) + len(line) + 1 > limit:
+            out.append(cur)
+            cur = ""
+        cur = f"{cur}\n{line}" if cur else line
+    out.append(cur)
+    return out
+
+
+async def stats_text(ctx: ContextTypes.DEFAULT_TYPE, session_id: int | None = None) -> str:
+    """Testo di /stats: ultima giornata lanciata (o quella indicata), giornate da lanciare, evento, generale."""
+    c = cfg(ctx)
+    d = db(ctx)
+    out = ["📊 <b>Statistiche</b>"]
+    s = await d.get_session(session_id) if session_id else await d.latest_launched_session()
+    if session_id and not s:
+        return f"Giornata #{session_id} non trovata (vedi /giornate)."
+    if s:
+        matches = await d.get_matches(s.id)
+        published = [m for m in matches if m.poll_id]
+        missing = len(matches) - len(published)
+        out += ["", f"<b>#{s.id} {escape(s.name)}</b> – {fmt_dt(s.starts_at, c.tz)}"]
+        if not s.launched_at:
+            out.append(f"📝 Non ancora lanciata: {len(matches)} sondaggi pronti.")
+        elif s.closed_at:
+            out.append(f"🔒 Sondaggi <b>chiusi</b>: {len(published)} (chiusi {fmt_dt(s.closed_at, c.tz)})")
+        else:
+            out.append(f"🟢 Sondaggi <b>aperti</b>: {len(published)} · chiudono {fmt_dt(close_time(s, c), c.tz)}")
+        if s.launched_at and missing:
+            out.append(f"⚠️ {missing} non pubblicat{'o' if missing == 1 else 'i'}: nel gruppo "
+                       f"<code>/lancia_sondaggi {s.id} mancanti</code>")
+        if s.launched_at:
+            vs = await d.session_voter_stats(s.id)
+            line = f"👥 Votanti: <b>{vs['voters']}</b>"
+            prev = await d.previous_launched_session(s.id)
+            if prev:
+                pv = await d.session_voters(prev.id)
+                diff = vs["voters"] - pv
+                line += f" ({'+' if diff > 0 else ''}{diff} rispetto alla #{prev.id}, che ne aveva {pv})"
+            out.append(line)
+            if published:
+                out.append(f"✅ Hanno votato tutti i {len(published)} sondaggi: <b>{vs['all_polls']}</b>")
+            out.append(f"🆕 Al primo voto in assoluto: <b>{vs['first_time']}</b>")
+            if s.chat_id:
+                members = await d.count_members(s.chat_id)
+                if members:
+                    out.append(f"📈 Partecipazione: {round(vs['voters'] * 100 / members)}% dei {members} "
+                               f"membri visti dal bot nel gruppo")
+            breakdown = await d.vote_breakdown(s.id)
+            if published:
+                out += ["", "🗳️ <b>Voti per sondaggio</b>"]
+                for m in published:
+                    counts = breakdown.get(m.id, {})
+                    split = _pct_split(m, counts)
+                    indent = "      " if m.is_extra else ""
+                    name = m.extra_title() if m.is_extra else f"{m.position}. {escape(m.label())}"
+                    out.append(f"{indent}{name}: <b>{sum(counts.values())}</b>" + (f" · {split}" if split else ""))
+    else:
+        out += ["", "Nessuna giornata lanciata finora."]
+
+    others = [o for o in await d.open_sessions() if not s or o.id != s.id]
+    if others:
+        out += ["", "🟢 <b>Altre giornate con sondaggi aperti</b>"]
+        out += [f"• #{o.id} {escape(o.name)} – chiudono {fmt_dt(close_time(o, c), c.tz)}" for o in others]
+
+    pending = await d.pending_sessions()
+    out.append("")
+    if pending:
+        n_polls = sum(p for _, p, _ in pending)
+        n_extra = sum(e for _, _, e in pending)
+        out.append(f"📝 <b>Pronti da lanciare</b>: {len(pending)} giornat{'a' if len(pending) == 1 else 'e'} · "
+                   f"{n_polls} sondaggi" + (f" (di cui {n_extra} domande extra)" if n_extra else ""))
+        for ps, polls, extras in pending[:10]:
+            out.append(f"• #{ps.id} {escape(ps.name)} – {fmt_dt(ps.starts_at, c.tz)} · {polls} sondaggi"
+                       + (f" ({extras} extra)" if extras else ""))
+        if len(pending) > 10:
+            out.append(f"… e altre {len(pending) - 10} (vedi /giornate)")
+    else:
+        out.append("📝 <b>Pronti da lanciare</b>: nessuna giornata. Creane una con /crea_giornata")
+
+    todo = await d.missing_results()
+    if todo:
+        out += ["", "✏️ <b>Risultati da inserire</b> (sondaggi già chiusi)"]
+        out += [f"• #{sid} {escape(name)}: {n} – <code>/risultati_giornata {sid}</code>" for sid, name, n in todo[:10]]
+
+    ev = await d.active_event()
+    if ev:
+        es = await d.event_voter_stats(ev.id)
+        out += ["", f"🏆 <b>Evento in corso</b>: {escape(ev.name)}",
+                f"{es['launched']} giornate lanciate · {es['voters']} votanti diversi · {es['votes']} voti"]
+
+    g = await d.global_stats()
+    out += ["", "🌍 <b>In generale</b>",
+            f"{g['users']} utenti conosciuti dal bot · {g['voters']} hanno votato almeno una volta · {g['votes']} voti",
+            f"🔔 Notifiche sondaggi attive: {g['notify']} · senza tag @ in classifica: {g['no_tag']}"]
+    return "\n".join(out)
+
+
+async def cmd_stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/stats [id_giornata] (admin): statistiche in privato. Se scritto nel gruppo, il comando sparisce
+    e le statistiche arrivano in privato."""
+    if not is_admin(update, ctx):
+        return
+    text = await stats_text(ctx, parse_session_arg(ctx))
+    if update.effective_chat.type == ChatType.PRIVATE:
+        for chunk in _split_chunks(text):
+            await reply(update, chunk)
+        return
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+    user = update.effective_user
+    if user is None or user.id == GROUP_ANONYMOUS_BOT:
+        return
+    try:
+        for chunk in _split_chunks(text):
+            await ctx.bot.send_message(user.id, chunk, parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+    except TelegramError:
+        log.info("/stats: impossibile scrivere in privato a %s", user.id)
+
+
 # ---------------------------------------------------------------- comandi base
 
 HELP_ADMIN = (
@@ -313,6 +453,9 @@ HELP_ADMIN = (
     "subito i sondaggi e toglie i voti arrivati dopo)\n"
     "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della giornata e lo scrive nel gruppo\n\n"
     "<b>Comandi admin (in privato)</b>\n"
+    "/stats [<i>id</i>] – statistiche: sondaggi aperti/chiusi e votanti dell'ultima giornata lanciata (o di quella "
+    "indicata), voti per sondaggio, giornate pronte da lanciare, risultati da inserire, evento e numeri generali. "
+    "Se lo scrivi nel gruppo il comando sparisce e la risposta arriva in privato\n"
     "/crea_giornata – crea una giornata (nome, partite, orario)\n"
     "/notifica [<i>id</i>] – rimanda in privato l'avviso «sondaggi pubblicati» a chi ha attivato 🔔 "
     "(default: l'ultima giornata lanciata)\n"
@@ -4215,6 +4358,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^(tag|ntf):(on|off)$"))
     app.add_handler(CommandHandler("notifica", cmd_notify))
+    app.add_handler(CommandHandler("stats", cmd_stats))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
     app.add_handler(CallbackQueryHandler(cb_session_hide, pattern=r"^gv:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_session_phase, pattern=r"^gf:"))
@@ -4292,6 +4436,7 @@ BOT_COMMANDS_PRIVATE = [
     ("tema", "Colori immagini: /tema mondiale|classico"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
+    ("stats", "Statistiche: sondaggi, votanti, giornate pronte"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
     ("notifica", "Rimanda l'avviso sondaggi in privato: /notifica id"),
     ("giornate", "Elenco giornate (/giornate nascoste per le nascoste)"),
