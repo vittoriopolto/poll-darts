@@ -88,6 +88,20 @@ async def poll_topic(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> int
     return int(value) if value and value.isdigit() else None
 
 
+def _matches_topic_key(chat_id: int) -> str:
+    return f"matches_topic:{chat_id}"
+
+
+async def matches_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
+    """Argomenti extra per gli aggiornamenti partite (/partite, tabellone) nel gruppo: topic di /topic_partite,
+    altrimenti quello dei sondaggi."""
+    if chat_id is not None and chat_id < 0:
+        value = await db(ctx).get_setting(_matches_topic_key(chat_id))
+        if value and value.isdigit():
+            return {"message_thread_id": int(value)}
+    return await game_kw(ctx, chat_id)
+
+
 async def game_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
     """Argomenti extra per mandare un contenuto del gioco nel topic sondaggi (vuoti se non c'è)."""
     tid = await poll_topic(ctx, chat_id)
@@ -715,11 +729,13 @@ async def cb_session_phase(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     await q.edit_message_text(await _move_session_phase(d, s, pid or None), parse_mode=ParseMode.HTML)
 
 
-async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
+async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session, extras: bool = True) -> str:
+    """extras=False (versione per il gruppo): senza le righe delle domande extra."""
     d = db(ctx)
     ev = await d.get_event(s.event_id) if s.event_id else None
     matches = await d.get_matches(s.id)
-    lines = "\n".join(("      " if m.is_extra else "") + match_line(m) for m in matches) or "Nessuna partita."
+    shown = [m for m in matches if extras or not m.is_extra]
+    lines = "\n".join(("      " if m.is_extra else "") + match_line(m) for m in shown) or "Nessuna partita."
     summary = await _day_summary(ctx, s, matches) if ev and ev.rules == scoring.RULES_DAYS else ""
     return (f"🏆 {escape(ev.name) if ev else 'Nessun evento'}\n"
             f"📁 {escape(s.name)}\n"
@@ -769,15 +785,15 @@ async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not s:
         await reply(update, "Uso: /partite <i>id_giornata</i> (vedi /giornate)")
         return
-    text = await _matches_text(ctx, s)
     if chat.type != ChatType.PRIVATE:
         try:
             await update.effective_message.delete()
         except TelegramError:
             pass
-        await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=True,
-                                   **await game_kw(ctx, chat.id))
+        await ctx.bot.send_message(chat.id, await _matches_text(ctx, s, extras=False), parse_mode=ParseMode.HTML,
+                                   disable_web_page_preview=True, **await matches_kw(ctx, chat.id))
         return
+    text = await _matches_text(ctx, s)
     await reply(update, text, reply_markup=None if s.launched_at else InlineKeyboardMarkup([[extras_button(s.id)]]))
     if await _matches_target_group(ctx, s) is None:
         await reply(update, "Nessun gruppo conosciuto: lancia <code>/partite</code> direttamente nel gruppo.")
@@ -851,10 +867,10 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
         return
     await q.answer("Mando…")
     sent = []
-    topic = await game_kw(ctx, group)
+    topic = await matches_kw(ctx, group)
     try:
         if "l" in what:
-            await ctx.bot.send_message(group, await _matches_text(ctx, s), parse_mode=ParseMode.HTML,
+            await ctx.bot.send_message(group, await _matches_text(ctx, s, extras=False), parse_mode=ParseMode.HTML,
                                        disable_web_page_preview=True, **topic)
             sent.append("Elenco partite")
         if "b" in what and s.event_id:
@@ -986,7 +1002,7 @@ async def cmd_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     made = await _bracket_png(ctx, ev.id)
     if made:
         await ctx.bot.send_photo(chat.id, made[0], caption=made[1], parse_mode=ParseMode.HTML,
-                                 **await game_kw(ctx, chat.id))
+                                 **await matches_kw(ctx, chat.id))
 
 
 async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1017,7 +1033,7 @@ async def cb_bracket_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     try:
         if made:
             await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML,
-                                     **await game_kw(ctx, group))
+                                     **await matches_kw(ctx, group))
     except TelegramError as e:
         log.warning("tabellone non inviato al gruppo %s: %s", group, e)
         await q.edit_message_text("⚠️ Non sono riuscito a mandarlo nel gruppo." + send_error_hint(e))
@@ -1381,34 +1397,30 @@ async def cmd_unmute(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     await reply(update, f"⚠️ Non riesco a smutare il gruppo: {escape(err)}" if err else "🔊 Gruppo riaperto.")
 
 
-async def cmd_poll_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/topic_sondaggi (admin, nel gruppo con i topic): scritto DENTRO un topic, da lì in poi copertina, sondaggi,
-    chiusura, classifiche, partite, tabellone e podio vanno in quel topic. /topic_sondaggi no = di nuovo nel generale.
-    Scritto nel generale senza argomenti mostra com'è impostato."""
+async def _topic_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE, *, cmd: str, key: str, label: str,
+                         what: str, off_text: str, set_extra: str = "") -> None:
+    """Imposta (scritto DENTRO un topic), toglie (argomento no) o mostra il topic di un tipo di contenuto."""
     chat = update.effective_chat
     if chat.type == ChatType.PRIVATE:
-        await reply(update, "Scrivi /topic_sondaggi nel gruppo, <b>dentro il topic</b> in cui vuoi i sondaggi.")
+        await reply(update, f"Scrivi /{cmd} nel gruppo, <b>dentro il topic</b> che vuoi usare.")
         return
     if not is_admin(update, ctx):
         return
     d = db(ctx)
     arg = ctx.args[0].lower() if ctx.args else ""
     here = here_kw(update).get("message_thread_id")
-    current = await poll_topic(ctx, chat.id)
+    current = await d.get_setting(key)
     if arg in ("no", "off", "generale"):
-        await d.delete_setting(_poll_topic_key(chat.id))
-        text = ("✅ Topic sondaggi tolto: da ora sondaggi e classifiche vanno nel topic generale "
-                "(e durante l'invio il gruppo viene di nuovo mutato).")
+        await d.delete_setting(key)
+        text = f"✅ Topic {label} tolto: {off_text}"
     elif here:
-        await d.set_setting(_poll_topic_key(chat.id), str(here))
-        text = ("✅ Topic sondaggi impostato: da ora copertina, sondaggi, messaggio di chiusura, classifiche, "
-                "partite, tabellone e podio vanno in <b>questo topic</b>.\n"
-                "Il gruppo non viene più mutato durante l'invio: chiudi il topic agli utenti da Telegram.\n"
-                "Per tornare al generale: <code>/topic_sondaggi no</code>")
+        await d.set_setting(key, str(here))
+        text = (f"✅ Topic {label} impostato: da ora {what} vanno in <b>questo topic</b>.\n{set_extra}"
+                f"Per toglierlo: <code>/{cmd} no</code>")
     else:
-        text = ((f"📌 Topic sondaggi attuale: n. {current}." if current else "📌 Nessun topic sondaggi impostato.")
-                + "\nPer sceglierlo scrivi <code>/topic_sondaggi</code> <b>dentro il topic</b> dei sondaggi; "
-                  "<code>/topic_sondaggi no</code> per usare il generale.")
+        text = ((f"📌 Topic {label} attuale: n. {current}." if current else f"📌 Nessun topic {label} impostato.")
+                + f"\nPer sceglierlo scrivi <code>/{cmd}</code> <b>dentro il topic</b>; "
+                  f"<code>/{cmd} no</code> per toglierlo.")
     try:  # il comando sparisce dal gruppo, la conferma arriva in privato
         await update.effective_message.delete()
     except TelegramError:
@@ -1417,6 +1429,26 @@ async def cmd_poll_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None
         await ctx.bot.send_message(update.effective_user.id, text, parse_mode=ParseMode.HTML)
     except (Forbidden, BadRequest):  # admin anonimo o chat privata mai aperta col bot
         await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, **here_kw(update))
+
+
+async def cmd_poll_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/topic_sondaggi (admin, nel gruppo con i topic): copertina, sondaggi, chiusura, classifiche e podio
+    (e partite/tabellone se non c'è /topic_partite) vanno nel topic in cui è scritto. Con il topic niente mute."""
+    await _topic_command(
+        update, ctx, cmd="topic_sondaggi", key=_poll_topic_key(update.effective_chat.id), label="sondaggi",
+        what="copertina, sondaggi, messaggio di chiusura, classifiche e podio",
+        off_text="da ora sondaggi e classifiche vanno nel topic generale (e durante l'invio il gruppo viene "
+                 "di nuovo mutato).",
+        set_extra="Il gruppo non viene più mutato durante l'invio: chiudi il topic agli utenti da Telegram.\n")
+
+
+async def cmd_matches_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/topic_partite (admin, nel gruppo con i topic): /partite e tabellone mandati nel gruppo vanno nel topic
+    in cui è scritto. Senza, vanno nel topic sondaggi (o nel generale)."""
+    await _topic_command(
+        update, ctx, cmd="topic_partite", key=_matches_topic_key(update.effective_chat.id), label="partite",
+        what="gli aggiornamenti partite (/partite con i risultati) e il tabellone",
+        off_text="da ora partite e tabellone vanno nel topic sondaggi (o nel generale se non c'è).")
 
 
 # ---------------------------------------------------------------- step 2: /lancia_sondaggi
@@ -4198,6 +4230,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("muta", cmd_mute))
     app.add_handler(CommandHandler("smuta", cmd_unmute))
     app.add_handler(CommandHandler("topic_sondaggi", cmd_poll_topic))
+    app.add_handler(CommandHandler("topic_partite", cmd_matches_topic))
     app.add_handler(CommandHandler("membri", cmd_members))
     app.add_handler(CommandHandler(["risultati_giornata", "risultati_sessione"], cmd_results))
     app.add_handler(CommandHandler("risultato_partita", cmd_match_result))
