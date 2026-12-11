@@ -14,6 +14,7 @@ _ISO2 = {
     "SE": "SWE", "CZ": "CZE", "AU": "AUS", "LV": "LAT", "PT": "POR", "HU": "HUN", "IT": "ITA", "FR": "FRA",
     "FI": "FIN", "DK": "DEN", "NO": "NOR", "CH": "SUI", "JP": "JPN", "CA": "CAN", "US": "USA", "NZ": "NZL",
     "ZA": "RSA", "PH": "PHI", "HK": "HKG", "HR": "CRO", "GB": "GBR", "GI": "GIB", "CN": "CHN", "IN": "IND",
+    "KE": "KEN", "TR": "TUR", "MO": "MAC", "AR": "ARG",
 }
 _SUBDIV = {"gbeng": "ENG", "gbsct": "SCO", "gbwls": "WAL"}
 # Codici scritti a mano: accettiamo anche le sigle a 2 lettere e qualche alias.

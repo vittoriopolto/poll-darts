@@ -52,3 +52,23 @@ def test_special_letters_match():
     ms = [NS(player1="🇵🇱 Bialecki", player2="Price", winner=1, score1=6, score2=4)]
     rounds = bracket.build_rounds(players, ms)
     assert (rounds[0][0].winner, rounds[0][0].s1) == (1, 6)
+
+
+def test_world_championship_128_players():
+    """Mondiale: 64 partite del 1° turno (128 giocatori), nomi invertiti e bandiere nel nome, tema verde/giallo."""
+    lines = ["Titolo: Mondiale"]
+    for i in range(64):
+        lines.append(f"{i + 1} Giocatore{i}a Alfa TUR - Giocatore{i}b Beta MAC")
+    title, players = bracket.parse_draw("\n".join(lines))
+    assert title == "Mondiale" and len(players) == 128
+    ms = [NS(player1="Alfa Giocatore0a", player2="🇲🇴 Giocatore0b Beta", winner=1, score1=3, score2=1)]
+    rounds = bracket.build_rounds(players, ms)
+    assert len(rounds) == 7 and rounds[0][0].winner == 1
+    assert bracket.round_names(7)[:4] == ["1° TURNO", "2° TURNO", "3° TURNO", "OTTAVI"]
+    assert bracket.parse_player("🇹🇷 Kaya Baysal").nat == "TUR"
+    images.set_theme("mondiale")
+    try:
+        png = images.bracket_image(title, "TABELLONE", rounds, bracket.round_names(7))
+    finally:
+        images.set_theme("classico")
+    assert png[:4] == b"\x89PNG"

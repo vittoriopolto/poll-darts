@@ -289,6 +289,69 @@ _CROSSES = {
 }
 
 
+def _hstripes(d, x, y, w, h, cols, weights=None):
+    weights = weights or [1] * len(cols)
+    t, yy = sum(weights), y
+    for c, wt in zip(cols, weights):
+        d.rectangle((x, yy, x + w, yy + h * wt / t), fill=c)
+        yy += h * wt / t
+
+
+def _flag_phi(d, x, y, w, h):
+    _hstripes(d, x, y, w, h, [(0, 56, 168), (206, 17, 38)])
+    d.polygon([(x, y), (x + w * 0.45, y + h / 2), (x, y + h)], fill=_FW)
+    d.ellipse((x + 3, y + h / 2 - 2, x + 7, y + h / 2 + 2), fill=(252, 209, 22))
+
+
+def _flag_chn(d, x, y, w, h):
+    d.rectangle((x, y, x + w, y + h), fill=(222, 41, 16))
+    d.ellipse((x + 3, y + 3, x + 9, y + 9), fill=(255, 222, 0))
+
+
+def _flag_hkg(d, x, y, w, h):
+    d.rectangle((x, y, x + w, y + h), fill=(222, 41, 16))
+    r = h * 0.28
+    d.ellipse((x + w / 2 - r, y + h / 2 - r, x + w / 2 + r, y + h / 2 + r), fill=_FW)
+
+
+def _flag_ken(d, x, y, w, h):
+    _hstripes(d, x, y, w, h, [_FK, _FW, (187, 0, 0), _FW, (0, 102, 0)], [3, 1, 3, 1, 3])
+
+
+def _flag_rsa(d, x, y, w, h):
+    _hstripes(d, x, y, w, h, [(224, 60, 49), _FW, (0, 119, 73), _FW, (0, 20, 137)], [3, 1, 3, 1, 3])
+    d.polygon([(x, y), (x + w * 0.4, y + h / 2), (x, y + h)], fill=_FK)
+
+
+def _flag_ind(d, x, y, w, h):
+    _hstripes(d, x, y, w, h, [(255, 153, 51), _FW, (19, 136, 8)])
+    d.ellipse((x + w / 2 - 3, y + h / 2 - 3, x + w / 2 + 3, y + h / 2 + 3), outline=(0, 0, 128))
+
+
+def _flag_tur(d, x, y, w, h):
+    red = (227, 10, 23)
+    d.rectangle((x, y, x + w, y + h), fill=red)
+    d.ellipse((x + w * 0.22, y + h * 0.22, x + w * 0.22 + h * 0.56, y + h * 0.78), fill=_FW)
+    d.ellipse((x + w * 0.29, y + h * 0.28, x + w * 0.29 + h * 0.45, y + h * 0.73), fill=red)
+    d.regular_polygon((x + w * 0.66, y + h / 2, h * 0.14), 5, fill=_FW)
+
+
+def _flag_mac(d, x, y, w, h):
+    d.rectangle((x, y, x + w, y + h), fill=(0, 120, 94))
+    d.ellipse((x + w / 2 - h * 0.25, y + h * 0.3, x + w / 2 + h * 0.25, y + h * 0.8), fill=_FW)
+    d.ellipse((x + w / 2 - 1.5, y + h * 0.12, x + w / 2 + 1.5, y + h * 0.12 + 3), fill=(255, 222, 0))
+
+
+def _flag_arg(d, x, y, w, h):
+    _hstripes(d, x, y, w, h, [(116, 172, 223), _FW, (116, 172, 223)])
+    d.ellipse((x + w / 2 - 2.5, y + h / 2 - 2.5, x + w / 2 + 2.5, y + h / 2 + 2.5), fill=(246, 180, 14))
+
+
+# bandiere con un disegno proprio (nazioni del Mondiale)
+_OTHER_FLAGS = {"PHI": _flag_phi, "CHN": _flag_chn, "HKG": _flag_hkg, "KEN": _flag_ken, "RSA": _flag_rsa,
+                "IND": _flag_ind, "TUR": _flag_tur, "MAC": _flag_mac, "ARG": _flag_arg}
+
+
 def _flag(d: ImageDraw.ImageDraw, x: float, y: float, code: str | None, w: int = 26, h: int = 18) -> None:
     box = (x, y, x + w, y + h)
     if code in _STRIPES:
@@ -336,6 +399,8 @@ def _flag(d: ImageDraw.ImageDraw, x: float, y: float, code: str | None, w: int =
         for i in range(7):
             d.rectangle((x, y + h * i / 7, x + w, y + h * (i + 1) / 7), fill=_FR if i % 2 == 0 else _FW)
         d.rectangle((x, y, x + 12, y + 10), fill=(60, 59, 110))
+    elif code in _OTHER_FLAGS:
+        _OTHER_FLAGS[code](d, x, y, w, h)
     else:  # nazione sconosciuta: la sigla in un riquadro grigio
         d.rectangle(box, fill=(60, 60, 68))
         f = _font(10, True)
@@ -354,7 +419,8 @@ def _short_name(name: str, d: ImageDraw.ImageDraw, font, max_w: int) -> str:
 
 
 def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], updated: str = "") -> bytes:
-    """Tabellone a eliminazione diretta: metà sinistra (rosso) e destra (blu), finale al centro.
+    """Tabellone a eliminazione diretta (fino a 64 partite nel 1° turno, come il Mondiale): metà sinistra
+    (primo accento del tema) e destra (secondo), finale al centro.
 
     rounds: lista di turni (dal primo alla finale) di oggetti con p1, p2 (giocatori con name, seed, nat o
     None), s1, s2, winner; names: nomi dei turni nello stesso ordine."""
@@ -509,7 +575,7 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
     d.text((fx0 + (final_w - d.textlength(ct, font=ctf)) / 2, fcy + 112), ct, font=ctf,
            fill=WHITE if champ else CREAM)
 
-    foot = "PDC180 POLL · " + ("numeri = teste di serie · " if seeds else "") + "in evidenza chi passa il turno"
+    foot = _brand("PDC180 POLL") + " · " + ("numeri = teste di serie · " if seeds else "") + "in evidenza chi passa il turno"
     d.text((M, H - 58), foot, font=_font(22), fill=MUTED)
     return _png(img)
 
