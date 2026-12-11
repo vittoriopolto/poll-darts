@@ -1980,21 +1980,21 @@ async def scenario_stats():
     upd, rep = make_update()
     await h.cmd_stats(upd, ctx)
     t = rep[0]
-    assert f"#{s2} G2" in t and "🟢 Sondaggi <b>aperti</b>: 2" in t
-    assert f"Votanti: <b>3</b> (+2 rispetto alla #{s1}, che ne aveva 1)" in t
-    assert "Hanno votato tutti i 2 sondaggi: <b>1</b>" in t
-    assert "Al primo voto in assoluto: <b>2</b>" in t
-    assert "1. Price - Smith: <b>3</b> · Price 67% · Smith 33%" in t
-    assert "2. Wade - Aspinall: <b>1</b> · Wade 0% · Aspinall 100%" in t
-    assert "Pronti da lanciare</b>: 1 giornata · 2 sondaggi" in t and f"#{s3} G3" in t
-    assert f"#{s1} G1: 1" in t  # risultato da inserire nella giornata chiusa
-    assert "Evento in corso</b>: Mondiale" in t and "2 giornate lanciate · 3 votanti diversi · 5 voti" in t
+    assert f"Giornata #{s2}</b>\nG2" in t and "🟢 <b>2 sondaggi aperti</b>" in t
+    assert f"Votanti: 3</b>\n• +2 rispetto alla #{s1} (1)" in t
+    assert "• 1 hanno votato tutti i 2 sondaggi" in t
+    assert "• 2 al primo voto in assoluto" in t
+    assert "<b>1. Price - Smith</b>\n🗳 3 voti · 67% – 33%" in t
+    assert "<b>2. Wade - Aspinall</b>\n🗳 1 voto · 0% – 100%" in t
+    assert "Da lanciare: 1 giornata</b>\n2 sondaggi" in t and f"• #{s3} · " in t
+    assert f"• #{s1}: 1" in t  # risultato da inserire nella giornata chiusa
+    assert "🏆 <b>Mondiale</b>\n• 2 giornate lanciate\n• 3 votanti diversi\n• 5 voti" in t
 
     # /stats ID: giornata chiusa
     upd, rep = make_update()
     await h.cmd_stats(upd, make_ctx(bot, cfg, database, [str(s1)]))
-    assert "🔒 Sondaggi <b>chiusi</b>: 1" in rep[0] and "Votanti: <b>1</b>" in rep[0]
-    assert f"#{s2} G2 – chiudono" in rep[0]  # l'altra giornata aperta
+    assert "🔒 <b>1 sondaggi chiusi</b>" in rep[0] and "Votanti: 1</b>" in rep[0]
+    assert f"• #{s2} · chiudono" in rep[0]  # l'altra giornata aperta
     await database.close()
 
 
