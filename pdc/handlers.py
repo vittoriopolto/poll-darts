@@ -270,6 +270,10 @@ HELP_ADMIN = (
     "/delete_event <i>id o nome</i> – elimina un evento (con o senza le sue giornate)\n"
     "/delete_session <i>id</i> – elimina una giornata con partite e voti\n"
     "/delete_match <i>id_giornata</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n"
+    "/modifica_partita <i>id_partita</i> <i>Giocatore 1 - Giocatore 2</i> – corregge i nomi, la partita resta "
+    "in programma; se il sondaggio è già nel gruppo chiede se rilanciarlo (i voti vecchi si cancellano)\n"
+    "/escludi_partita <i>id_partita</i> – cancella i voti di quella partita (e delle sue extra): non conta in "
+    "classifica, ma resta in programma\n"
     f"🏆 <i>riga</i> <code>WINNER</code> <i>nell'elenco partite</i> – sondaggio in più «chi vince l'evento» con i giocatori "
     f"della giornata (vale {WINNER_POINTS} punti)\n"
     "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una giornata già creata (se già lanciata: "
@@ -1125,6 +1129,163 @@ async def cb_delete(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.edit_message_text(f"🗑 Partita {m.label()} eliminata dalla giornata #{s.id}.")
 
 
+# ---------------------------------------------------------------- /modifica_partita, /escludi_partita
+
+def _can_relaunch(s: Session, c: Config) -> bool:
+    """Si può ripubblicare un sondaggio solo se la giornata è stata lanciata e i voti sono ancora aperti."""
+    return bool(s.launched_at and s.chat_id and not s.closed_at
+                and (close_time(s, c) - now_utc()).total_seconds() >= 15)
+
+
+async def cmd_edit_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/modifica_partita <id_partita> <Giocatore 1 - Giocatore 2>: corregge i nomi, la partita resta in programma."""
+    if not _private_admin(update, ctx):
+        return
+    c, d = cfg(ctx), db(ctx)
+    mid = parse_session_arg(ctx)
+    m = await d.get_match(mid) if mid else None
+    if not m:
+        await reply(update, "Uso: /modifica_partita <i>id_partita</i> <i>Giocatore 1 - Giocatore 2</i>\n"
+                            "(gli ID delle partite sono in /giornate)")
+        return
+    if m.options:
+        what = "una domanda extra" if m.is_extra else "il sondaggio «vince l'evento»"
+        await reply(update, f"La #{m.id} è {what}: si aggiorna da sola correggendo la partita a cui si riferisce.")
+        return
+    s = await d.get_session(m.session_id)
+    names = " ".join(ctx.args[1:]).strip()
+    if not names:
+        await reply(update, f"✏️ Partita #{m.id} (giornata #{s.id} {escape(s.name)}):\n"
+                            f"<b>{_num(m)}{escape(m.label())}</b>\n\n"
+                            f"Copia, correggi il nome e rimandalo:\n"
+                            f"<code>/modifica_partita {m.id} {escape(m.player1)} - {escape(m.player2)}</code>")
+        return
+    try:
+        (p1, p2), *more = parse_matches(names)
+        if more:
+            raise ParseError("Una partita sola, sulla stessa riga del comando.")
+    except ParseError as e:
+        await reply(update, f"⚠️ {escape(str(e))}\nFormato: <code>/modifica_partita {m.id} Giocatore 1 - Giocatore 2</code>")
+        return
+    if (p1, p2) == (m.player1, m.player2):
+        await reply(update, "I nomi sono già questi: non cambio nulla.")
+        return
+    old = await d.rename_match(m.id, p1, p2)
+    family = await d.match_family(m.id)
+    n_extra = len(family) - 1
+    lines = [f"✏️ Partita #{m.id} corretta (giornata #{s.id} {escape(s.name)}):",
+             f"prima: {escape(old[0])} - {escape(old[1])}",
+             f"ora: <b>{_num(m)}{escape(p1)} - {escape(p2)}</b>"]
+    if n_extra:
+        lines.append(f"Aggiornate anche le sue {n_extra} domande extra.")
+    published = [x for x in family if x.poll_id]
+    if not s.launched_at or not published:
+        lines.append("Il sondaggio non è ancora pubblicato: uscirà con i nomi giusti.")
+        await reply(update, "\n".join(lines))
+        return
+    if not _can_relaunch(s, c):
+        lines.append("I sondaggi della giornata sono già chiusi: non si può rilanciare. "
+                     f"Se i voti non devono contare: <code>/escludi_partita {m.id}</code>")
+        await reply(update, "\n".join(lines))
+        return
+    n_votes = await d.family_votes(m.id)
+    lines.append(f"\n🔁 Vuoi rilanciare il sondaggio nel gruppo con i nomi giusti?\n"
+                 f"Il vecchio sondaggio viene tolto e i suoi <b>{n_votes}</b> voti cancellati"
+                 + (f" (anche quelli delle {n_extra} domande extra, che vengono ripubblicate)" if n_extra else "")
+                 + ": chi aveva votato deve rivotare.\nCon «No» resta tutto com'è.")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Sì, rilancia", callback_data=f"mp:{m.id}:yes"),
+                                InlineKeyboardButton("No", callback_data=f"mp:{m.id}:no")]])
+    await reply(update, "\n".join(lines), reply_markup=kb)
+
+
+async def cb_edit_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    await q.answer()
+    c, d = cfg(ctx), db(ctx)
+    _, mid, answer = q.data.split(":")
+    m = await d.get_match(int(mid))
+    if answer == "no" or m is None:
+        await q.edit_message_text("Ok, nessun rilancio: i nomi sono corretti, il sondaggio nel gruppo resta quello di "
+                                  "prima." if m else "Partita non trovata (eliminata?).")
+        return
+    s = await d.get_session(m.session_id)
+    if not _can_relaunch(s, c):
+        await q.edit_message_text("⚠️ I sondaggi della giornata sono già chiusi: non si può più rilanciare. "
+                                  f"Se i voti non devono contare: /escludi_partita {m.id}")
+        return
+    family = await d.match_family(m.id)
+    deleted = await d.delete_family_votes(m.id)
+    closes = close_time(s, c)
+    ok, failed = 0, []
+    for x in family:
+        if x.poll_message_id:  # il vecchio sondaggio sparisce dal gruppo (se è già stato cancellato, pazienza)
+            try:
+                await ctx.bot.delete_message(s.chat_id, x.poll_message_id)
+            except TelegramError:
+                try:
+                    await ctx.bot.stop_poll(s.chat_id, x.poll_message_id)
+                except TelegramError:
+                    pass
+        await d.clear_poll(x.id)
+        try:
+            await _send_match_poll(ctx, s.chat_id, x, closes)
+            ok += 1
+        except TelegramError as e:
+            log.exception("rilancio sondaggio fallito")
+            failed.append(f"{_num(x)}{x.label()}: {e}")
+    text = (f"🔁 Sondaggio rilanciato nel gruppo: {ok}/{len(family)} pubblicati, {deleted} voti vecchi cancellati.\n"
+            f"Chiusura alle {fmt_dt(closes, c.tz)}.")
+    if failed:
+        text += ("\n⚠️ Errori:\n" + "\n".join(failed)
+                 + f"\nSe un sondaggio compare lo stesso nel gruppo, cancellalo; poi nel gruppo: "
+                   f"/lancia_sondaggi {s.id} mancanti")
+    await q.edit_message_text(text)
+
+
+async def cmd_exclude_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/escludi_partita <id_partita>: cancella i voti della partita, che così non conta in classifica."""
+    if not _private_admin(update, ctx):
+        return
+    d = db(ctx)
+    mid = parse_session_arg(ctx)
+    m = await d.get_match(mid) if mid else None
+    if not m:
+        await reply(update, "Uso: /escludi_partita <i>id_partita</i> (gli ID delle partite sono in /giornate)")
+        return
+    s = await d.get_session(m.session_id)
+    family = await d.match_family(m.id)
+    n_votes = await d.family_votes(m.id)
+    extra = (f" e delle sue {len(family) - 1} domande extra" if len(family) > 1 else "")
+    poll = ("\nIl sondaggio nel gruppo viene chiuso, così non arrivano altri voti."
+            if s.launched_at and not s.closed_at and any(x.poll_message_id for x in family) else "")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("🚫 Sì, escludi", callback_data=f"esc:{m.id}"), NO_KB]])
+    await reply(update, f"Escludere dal conteggio <b>{_num(m)}{escape(m.label())}</b> (giornata #{s.id} "
+                        f"{escape(s.name)})?\nVerranno cancellati i <b>{n_votes}</b> voti della partita{extra}: "
+                        f"nessuno prende punti da lì. La partita resta nel programma.{poll}", reply_markup=kb)
+
+
+async def cb_exclude_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    await q.answer()
+    d = db(ctx)
+    m = await d.get_match(int(q.data.split(":")[1]))
+    if m is None:
+        await q.edit_message_text("Partita non trovata (eliminata?).")
+        return
+    s = await d.get_session(m.session_id)
+    family = await d.match_family(m.id)
+    stopped = await _stop_open_polls(ctx, s, family)
+    n = await d.delete_family_votes(m.id)
+    await q.edit_message_text(f"🚫 {_num(m)}{m.label()} esclusa dal conteggio: cancellati {n} voti."
+                              + (" Sondaggio chiuso nel gruppo." if stopped else ""))
+
+
 # ---------------------------------------------------------------- mute / smute
 
 async def mute_group(bot, chat_id: int) -> tuple[str | None, str | None]:
@@ -1252,22 +1413,8 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
     failed, timed_out = [], False
     for m in matches:
-        kw = {}
-        # Telegram accetta close_date solo tra 5 e 600 secondi nel futuro: oltre ci pensa il job.
-        secs = (closes - now_utc()).total_seconds()
-        if 5 <= secs <= 600:
-            kw["close_date"] = closes
         try:
-            msg = await ctx.bot.send_poll(
-                chat.id,
-                question=_poll_question(m),
-                options=list(m.options) if m.options else [m.player1, m.player2],
-                is_anonymous=False,           # indispensabile per sapere CHI ha votato
-                allows_multiple_answers=False,
-                read_timeout=POLL_TIMEOUT, write_timeout=POLL_TIMEOUT, connect_timeout=POLL_TIMEOUT,
-                **kw,
-            )
-            await d.set_poll(m.id, msg.poll.id, msg.message_id)
+            await _send_match_poll(ctx, chat.id, m, closes)
         except TelegramError as e:
             # Niente nuovo tentativo automatico: con un timeout il sondaggio può essere comparso
             # lo stesso, e riprovare lo duplicherebbe.
@@ -1311,6 +1458,25 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     except (Forbidden, BadRequest):  # admin anonimo o chat privata mai aperta col bot
         if failed or mute_err:
             await ctx.bot.send_message(chat.id, "\n".join(report))
+
+
+async def _send_match_poll(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m: Match, closes: datetime) -> None:
+    """Pubblica il sondaggio di una partita e lo collega nel DB. Gli errori di Telegram passano al chiamante."""
+    kw = {}
+    # Telegram accetta close_date solo tra 5 e 600 secondi nel futuro: oltre ci pensa il job.
+    secs = (closes - now_utc()).total_seconds()
+    if 5 <= secs <= 600:
+        kw["close_date"] = closes
+    msg = await ctx.bot.send_poll(
+        chat_id,
+        question=_poll_question(m),
+        options=list(m.options) if m.options else [m.player1, m.player2],
+        is_anonymous=False,           # indispensabile per sapere CHI ha votato
+        allows_multiple_answers=False,
+        read_timeout=POLL_TIMEOUT, write_timeout=POLL_TIMEOUT, connect_timeout=POLL_TIMEOUT,
+        **kw,
+    )
+    await db(ctx).set_poll(m.id, msg.poll.id, msg.message_id)
 
 
 # ---------------------------------------------------------------- voti
@@ -3921,6 +4087,10 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["delete_session", "elimina_giornata", "elimina_sessione"], cmd_delete_session))
     app.add_handler(CommandHandler("delete_event", cmd_delete_event))
     app.add_handler(CommandHandler("delete_match", cmd_delete_match))
+    app.add_handler(CommandHandler("modifica_partita", cmd_edit_match))
+    app.add_handler(CallbackQueryHandler(cb_edit_match, pattern=r"^mp:\d+:(yes|no)$"))
+    app.add_handler(CommandHandler("escludi_partita", cmd_exclude_match))
+    app.add_handler(CallbackQueryHandler(cb_exclude_match, pattern=r"^esc:\d+$"))
     app.add_handler(CommandHandler("lancia_sondaggi", cmd_launch))
     app.add_handler(CommandHandler("muta", cmd_mute))
     app.add_handler(CommandHandler("smuta", cmd_unmute))

@@ -465,6 +465,61 @@ class DB:
     async def match_votes(self, match_id: int) -> int:
         return await self.pool.fetchval("SELECT count(*) FROM votes WHERE match_id = $1", match_id)
 
+    async def match_family(self, match_id: int) -> list[Match]:
+        """La partita e le sue domande extra (per una domanda extra o il sondaggio vincitore: solo lei)."""
+        rows = await self.pool.fetch(
+            f"SELECT {_MATCH_COLS} FROM matches WHERE id = $1 OR parent_id = $1 ORDER BY parent_id NULLS FIRST, kind",
+            match_id)
+        return [Match(**dict(r)) for r in rows]
+
+    async def family_votes(self, match_id: int) -> int:
+        """Voti della partita e delle sue domande extra."""
+        return await self.pool.fetchval(
+            "SELECT count(*) FROM votes v JOIN matches m ON m.id = v.match_id WHERE m.id = $1 OR m.parent_id = $1",
+            match_id)
+
+    async def delete_family_votes(self, match_id: int) -> int:
+        """Cancella i voti della partita e delle sue domande extra (non contano più in classifica). Ritorna quanti."""
+        return await self.pool.fetchval(
+            "WITH d AS (DELETE FROM votes v USING matches m WHERE m.id = v.match_id "
+            "AND (m.id = $1 OR m.parent_id = $1) RETURNING 1) SELECT count(*) FROM d", match_id)
+
+    async def clear_poll(self, match_id: int) -> None:
+        """Dimentica il sondaggio pubblicato (i voti che arrivano su quello vecchio non contano più)."""
+        await self.pool.execute("UPDATE matches SET poll_id = NULL, poll_message_id = NULL WHERE id = $1", match_id)
+
+    async def rename_match(self, match_id: int, player1: str, player2: str) -> tuple[str, str] | None:
+        """Corregge i giocatori di una partita, anche nelle sue domande extra e nel sondaggio "VINCE L'EVENTO"
+        della giornata (lì il nome vecchio viene sostituito al suo posto, così i voti restano sull'opzione giusta).
+        Ritorna i nomi vecchi (None se la partita non c'è o non è una partita normale)."""
+        async with self.pool.acquire() as con, con.transaction():
+            row = await con.fetchrow("SELECT session_id, player1, player2, options, kind FROM matches WHERE id = $1 "
+                                     "FOR UPDATE", match_id)
+            if row is None or row["options"] or row["kind"]:
+                return None
+            old = (row["player1"], row["player2"])
+            await con.execute("UPDATE matches SET player1 = $2, player2 = $3 WHERE id = $1", match_id, player1, player2)
+            for ex in await con.fetch("SELECT id, options FROM matches WHERE parent_id = $1", match_id):
+                opts = list(ex["options"] or [])
+                await con.execute("UPDATE matches SET options = $2 WHERE id = $1", ex["id"],
+                                  [player1, player2] + opts[2:])
+            # Sondaggio vincitore: si sostituisce il nome solo se nessun'altra partita della giornata lo usa ancora.
+            used = {p.casefold() for r in await con.fetch(
+                "SELECT player1, player2 FROM matches WHERE session_id = $1 AND options IS NULL", row["session_id"])
+                for p in (r["player1"], r["player2"])}
+            for w in await con.fetch("SELECT id, options FROM matches WHERE session_id = $1 AND options IS NOT NULL "
+                                     "AND kind IS NULL", row["session_id"]):
+                opts = list(w["options"])
+                for o, n in zip(old, (player1, player2)):
+                    if o == n or o.casefold() in used:
+                        continue
+                    idx = next((i for i, x in enumerate(opts) if x.casefold() == o.casefold()), None)
+                    if idx is not None and n.casefold() not in {x.casefold() for x in opts}:
+                        opts[idx] = n
+                if opts != list(w["options"]):
+                    await con.execute("UPDATE matches SET options = $2 WHERE id = $1", w["id"], opts)
+        return old
+
     async def last_group_chat(self) -> int | None:
         """Il gruppo dove mandare messaggi dal privato: quello dell'ultima sessione lanciata,
         altrimenti il gruppo in cui il bot ha visto attività più di recente (messaggi, voti, ingressi)."""
