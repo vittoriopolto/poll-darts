@@ -1928,3 +1928,75 @@ async def scenario_poll_topic():
 
 def test_poll_topic():
     asyncio.run(scenario_poll_topic())
+
+
+async def scenario_stats():
+    """/stats: sondaggi aperti/chiusi e votanti dell'ultima giornata, voti per sondaggio, giornate da lanciare."""
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    ctx = make_ctx(bot, cfg, database)
+
+    # niente giornate
+    upd, rep = make_update()
+    await h.cmd_stats(upd, ctx)
+    assert "Nessuna giornata lanciata" in rep[0] and "nessuna giornata" in rep[0]
+
+    eid = await database.create_event("Mondiale", ADMIN)
+    start = datetime.now(TZ) + timedelta(hours=2)
+    s1 = await database.create_session("G1", start - timedelta(hours=1), ADMIN, [("Littler", "Humphries")], event_id=eid)
+    s2 = await database.create_session("G2", start, ADMIN, [("Price", "Smith"), ("Wade", "Aspinall")], event_id=eid)
+    s3 = await database.create_session("G3", start + timedelta(days=1), ADMIN, [("A", "B"), ("C", "D")], event_id=eid)
+    for sid in (s1, s2):
+        upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+        await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    (g1,) = await database.get_matches(s1)
+    m1, m2 = await database.get_matches(s2)
+    early = datetime.now(timezone.utc)
+    for u in (5, 6, 7):
+        await database.upsert_user(u, f"user{u}", "N", None)
+    await database.record_vote(g1.poll_id, 5, 1, early)
+    await database.record_vote(m1.poll_id, 5, 1, early)
+    await database.record_vote(m2.poll_id, 5, 2, early)
+    await database.record_vote(m1.poll_id, 6, 1, early)
+    await database.record_vote(m1.poll_id, 7, 2, early)
+    await database.mark_closed(s1)
+
+    # nel gruppo: il comando sparisce e la risposta arriva in privato
+    bot.calls.clear()
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_stats(upd, ctx)
+    assert rep == [] and [c[1][0] for c in bot.calls if c[0] == "msg"] == [ADMIN]
+    # non admin: niente
+    upd, rep = make_update(user_id=PLAYER)
+    await h.cmd_stats(upd, ctx)
+    assert rep == []
+
+    upd, rep = make_update()
+    await h.cmd_stats(upd, ctx)
+    t = rep[0]
+    assert f"#{s2} G2" in t and "🟢 Sondaggi <b>aperti</b>: 2" in t
+    assert f"Votanti: <b>3</b> (+2 rispetto alla #{s1}, che ne aveva 1)" in t
+    assert "Hanno votato tutti i 2 sondaggi: <b>1</b>" in t
+    assert "Al primo voto in assoluto: <b>2</b>" in t
+    assert "1. Price - Smith: <b>3</b> · Price 67% · Smith 33%" in t
+    assert "2. Wade - Aspinall: <b>1</b> · Wade 0% · Aspinall 100%" in t
+    assert "Pronti da lanciare</b>: 1 giornata · 2 sondaggi" in t and f"#{s3} G3" in t
+    assert f"#{s1} G1: 1" in t  # risultato da inserire nella giornata chiusa
+    assert "Evento in corso</b>: Mondiale" in t and "2 giornate lanciate · 3 votanti diversi · 5 voti" in t
+
+    # /stats ID: giornata chiusa
+    upd, rep = make_update()
+    await h.cmd_stats(upd, make_ctx(bot, cfg, database, [str(s1)]))
+    assert "🔒 Sondaggi <b>chiusi</b>: 1" in rep[0] and "Votanti: <b>1</b>" in rep[0]
+    assert f"#{s2} G2 – chiudono" in rep[0]  # l'altra giornata aperta
+    await database.close()
+
+
+def test_stats():
+    asyncio.run(scenario_stats())

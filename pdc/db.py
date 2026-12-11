@@ -576,6 +576,96 @@ class DB:
             now, self.close_delta)
         return [Session(**dict(r)) for r in rows]
 
+    # ---------- statistiche admin (/stats) ----------
+
+    async def vote_breakdown(self, session_id: int) -> dict[int, dict[int, int]]:
+        """Per ogni sondaggio della giornata: {scelta: voti}."""
+        rows = await self.pool.fetch(
+            "SELECT v.match_id, v.choice, count(*) AS n FROM votes v JOIN matches m ON m.id = v.match_id "
+            "WHERE m.session_id = $1 GROUP BY v.match_id, v.choice", session_id)
+        out: dict[int, dict[int, int]] = {}
+        for r in rows:
+            out.setdefault(r["match_id"], {})[r["choice"]] = r["n"]
+        return out
+
+    async def session_voter_stats(self, session_id: int) -> dict[str, int]:
+        """Votanti della giornata: totali, chi ha votato tutti i sondaggi pubblicati, chi vota per la prima volta."""
+        row = await self.pool.fetchrow(
+            """WITH pv AS (SELECT v.user_id, count(*) AS n FROM votes v JOIN matches m ON m.id = v.match_id
+                           WHERE m.session_id = $1 GROUP BY v.user_id),
+                    polls AS (SELECT count(*) AS n FROM matches WHERE session_id = $1 AND poll_id IS NOT NULL)
+               SELECT (SELECT count(*) FROM pv) AS voters,
+                      (SELECT count(*) FROM pv, polls WHERE polls.n > 0 AND pv.n >= polls.n) AS all_polls,
+                      (SELECT count(*) FROM pv WHERE NOT EXISTS (
+                          SELECT 1 FROM votes v2 JOIN matches m2 ON m2.id = v2.match_id
+                          JOIN sessions s2 ON s2.id = m2.session_id
+                          WHERE v2.user_id = pv.user_id AND m2.session_id <> $1
+                            AND s2.launched_at < (SELECT launched_at FROM sessions WHERE id = $1))) AS first_time""",
+            session_id)
+        return dict(row)
+
+    async def previous_launched_session(self, session_id: int) -> Session | None:
+        """La giornata lanciata subito prima di questa (per il confronto dei votanti)."""
+        row = await self.pool.fetchrow(
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
+            "FROM sessions WHERE launched_at IS NOT NULL AND launched_at < "
+            "(SELECT launched_at FROM sessions WHERE id = $1) ORDER BY launched_at DESC, id DESC LIMIT 1", session_id)
+        return Session(**dict(row)) if row else None
+
+    async def session_voters(self, session_id: int) -> int:
+        return await self.pool.fetchval(
+            "SELECT count(DISTINCT v.user_id) FROM votes v JOIN matches m ON m.id = v.match_id "
+            "WHERE m.session_id = $1", session_id)
+
+    async def open_sessions(self) -> list[Session]:
+        """Giornate lanciate con i sondaggi ancora aperti."""
+        rows = await self.pool.fetch(
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
+            "FROM sessions WHERE launched_at IS NOT NULL AND closed_at IS NULL ORDER BY starts_at, id")
+        return [Session(**dict(r)) for r in rows]
+
+    async def pending_sessions(self) -> list[tuple[Session, int, int]]:
+        """Giornate non ancora lanciate: (giornata, sondaggi, di cui domande extra), dalla prima che inizia."""
+        rows = await self.pool.fetch(
+            "SELECT s.id, s.name, s.starts_at, s.created_by, s.chat_id, s.launched_at, s.closed_at, s.event_id, "
+            "s.nine_dart, s.phase_id, count(m.id) AS polls, count(m.kind) AS extras "
+            "FROM sessions s LEFT JOIN matches m ON m.session_id = s.id "
+            "WHERE s.launched_at IS NULL GROUP BY s.id ORDER BY s.starts_at, s.id")
+        out = []
+        for r in rows:
+            d = dict(r)
+            polls, extras = d.pop("polls"), d.pop("extras")
+            out.append((Session(**d), polls, extras))
+        return out
+
+    async def missing_results(self) -> list[tuple[int, str, int]]:
+        """Giornate con sondaggi chiusi e risultati ancora da inserire: (id, nome, quanti mancano).
+        Il sondaggio «vince l'evento» non conta: il risultato arriva solo a fine evento."""
+        rows = await self.pool.fetch(
+            "SELECT s.id, s.name, count(m.id) AS n FROM sessions s JOIN matches m ON m.session_id = s.id "
+            "WHERE s.closed_at IS NOT NULL AND m.winner IS NULL AND (m.options IS NULL OR m.kind IS NOT NULL) "
+            "GROUP BY s.id ORDER BY s.starts_at, s.id")
+        return [(r["id"], r["name"], r["n"]) for r in rows]
+
+    async def event_voter_stats(self, event_id: int) -> dict[str, int]:
+        """Evento: giornate lanciate, votanti diversi, voti totali."""
+        row = await self.pool.fetchrow(
+            "SELECT (SELECT count(*) FROM sessions WHERE event_id = $1 AND launched_at IS NOT NULL) AS launched, "
+            "count(DISTINCT v.user_id) AS voters, count(v.user_id) AS votes "
+            "FROM votes v JOIN matches m ON m.id = v.match_id JOIN sessions s ON s.id = m.session_id "
+            "WHERE s.event_id = $1", event_id)
+        return dict(row)
+
+    async def global_stats(self) -> dict[str, int]:
+        """Numeri generali: utenti conosciuti, chi ha mai votato, voti totali, 🔔 attive, 🙈 senza tag."""
+        row = await self.pool.fetchrow(
+            "SELECT (SELECT count(*) FROM users) AS users, "
+            "(SELECT count(DISTINCT user_id) FROM votes) AS voters, "
+            "(SELECT count(*) FROM votes) AS votes, "
+            "(SELECT count(*) FROM users WHERE notify_polls) AS notify, "
+            "(SELECT count(*) FROM users WHERE NOT tag_enabled) AS no_tag")
+        return dict(row)
+
     # ---------- tabellone ----------
 
     async def save_bracket(self, event_id: int, title: str | None, draw: list) -> None:
