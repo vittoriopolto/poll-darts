@@ -3058,7 +3058,7 @@ def medals_text(medals: list[int] | None) -> str:
 
 
 def extras_line(medals: list[int] | None, sensitivo: int = 0, nine_dart: int = 0) -> str:
-    """Seconda riga della classifica in testo: 🥇2 🥈1 · 🧙‍♂️3 · 🎯1 (vuota se non c'è niente)."""
+    """Fine riga della classifica in testo: 🥇2 🥈1 · 🧙‍♂️3 · 🎯1 (vuota se non c'è niente)."""
     parts = [medals_text(medals)] + ([f"🧙‍♂️{sensitivo}"] if sensitivo else []) \
         + ([f"🎯{nine_dart}"] if nine_dart else [])
     return " · ".join(p for p in parts if p)
@@ -3072,7 +3072,7 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
 
     Classifiche di fase ed evento: accanto al nome le medaglie vinte nelle giornate concluse.
-    Col regolamento a giornate anche i bonus Sensitivo e 9 Darter (colonne nell'immagine, seconda riga nel testo)."""
+    Col regolamento a giornate anche i bonus Sensitivo e 9 Darter (colonne nell'immagine, in fondo alla riga nel testo)."""
     c, d = cfg(ctx), db(ctx)
     with_medals = False
     rules_ev = None  # evento da cui prendere il regolamento (bonus solo con "giornate")
@@ -3112,7 +3112,9 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     topic = {"message_thread_id": thread_id} if thread_id else {}
 
     async def send_text(intro: str = head) -> None:
-        lines = [_rank_line(*row[:5]) + (f"\n    {x}" if x else "") for row, x in zip(table, extras)] \
+        # fase ed evento: riga corta "1. Nome – 27 - 🥇1 · 🎯1"; giornata e globale con (giuste/votate, %)
+        lines = [(f"{row[0]}. {escape(row[1])} – <b>{row[2]}</b>" if with_medals else _rank_line(*row[:5]))
+                 + (f" - {x}" if x else "") for row, x in zip(table, extras)] \
             or ["Nessun voto ancora."]
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
