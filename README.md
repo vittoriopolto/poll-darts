@@ -101,8 +101,8 @@ Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/
 (`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata; con solo l'ID giornata, o col tasto 🔀 in `/giornate`, scegli la fase coi tasti). `/ranking_fase [id]`
 dà la classifica della fase. Nelle classifiche di fase ed evento accanto al nome ci sono le medaglie vinte nelle
 giornate concluse (tutti i risultati inseriti): podio = i primi 3 punteggi della giornata, a pari punti stessa medaglia.
-Nel testo stanno su una seconda riga corta sotto il nome, insieme ai bonus (solo con le regole a giornate):
-`🥇2 🥈1 · 🧙‍♂️3 · 🎯1` = medaglie, quanti Sensitivo e quanti 9 Darter. La riga c'è solo se c'è qualcosa da mostrare.
+Nel testo di fase ed evento la riga è corta, punti in grassetto e poi medaglie e bonus (solo con le regole a
+giornate): `1. Nome – 27 - 🥇2 🥈1 · 🧙‍♂️3 · 🎯1` (medaglie, quanti Sensitivo, quanti 9 Darter).
 
 Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (punti e risposte giuste / domande che hanno già il risultato, es. `🥇 nome - 14pt - 4/4`; provvisoria finché mancano
 risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.

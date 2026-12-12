@@ -1414,8 +1414,8 @@ async def scenario_days():
     await h.send_ranking(make_ctx(bot, cfg, database), GROUP, event=ev, text_only=True)
     text = bot.calls[-1][1][1]
     assert "🧙‍♂️ Sensitivo · 🎯 9 Darter" in text
-    assert "@user1 – <b>16</b> (3/3, 100%)\n    🥇1 · 🧙‍♂️1 · 🎯1\n" in text, text
-    assert "@user2 – <b>11</b> (2/3, 67%)\n    🥈1 · 🎯1\n" in text, text
+    assert "1. @user1 – <b>16</b> - 🥇1 · 🧙‍♂️1 · 🎯1\n" in text, text
+    assert "2. @user2 – <b>11</b> - 🥈1 · 🎯1\n" in text, text
     bot.calls.clear()
     await h.send_ranking(make_ctx(bot, cfg, database), GROUP, event=ev)
     assert bot.calls[0][0] == "photo"
@@ -1478,12 +1478,12 @@ async def scenario_phases():
     bot.calls.clear()
     await h.cmd_ranking_phase(upd, make_ctx(bot, cfg, database, [str(f1), "txt"]))
     text = bot.calls[-1][1][1]
-    assert "1° turno" in text and "@user1 – <b>3</b> (1/2, 50%)\n    🥇1\n" in text and "@user2 – <b>3</b> (1/2, 50%)\n    🥇1\n" in text
+    assert "1° turno" in text and "@user1 – <b>3</b> - 🥇1\n" in text and "@user2 – <b>3</b> - 🥇1\n" in text
 
     bot.calls.clear()
     await h.cmd_ranking_event(upd, make_ctx(bot, cfg, database, ["txt"]))
     text = bot.calls[-1][1][1]
-    assert "@user1 – <b>6</b> (2/3, 67%)\n    🥇2" in text and "@user2 – <b>3</b> (1/3, 33%)\n    🥇1" in text
+    assert "@user1 – <b>6</b> - 🥇2" in text and "@user2 – <b>3</b> - 🥇1" in text
 
     # /fase senza nome: elenco; /giornata_fase sposta G3 nella fase 1
     upd, rep = make_update()
