@@ -229,7 +229,7 @@ assets/tessdata modello inglese di Tesseract (OCR degli screenshot)
 ```
 
 Punteggio: +1 per ogni voto uguale al vincitore. Pari merito stile sportivo (1, 1, 3…). Le partite
-"non disputate" non danno punti a nessuno. Nella classifica la colonna "SU" indica quanti voti
-l'utente ha dato su partite che hanno già un risultato, e "%" la percentuale di pronostici giusti
-su quei voti (arrotondata). Aggiungendo `txt` ai comandi di classifica (es. `/ranking txt`,
+"non disputate" non danno punti a nessuno. Nell'immagine della classifica la colonna "%" è la
+percentuale di pronostici giusti sui voti dati a partite che hanno già un risultato (arrotondata); nel testo
+tra parentesi ci sono giuste / votate. Aggiungendo `txt` ai comandi di classifica (es. `/ranking txt`,
 `/ranking_giornata 3 txt`, `/ranking_evento txt`) arriva solo il testo, senza immagine.

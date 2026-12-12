@@ -3105,7 +3105,7 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     table = [(p, r.display, r.points, r.answered, r.correct,
               (r.score.medals if r.score and with_medals else None), *n_bonus(r)) for p, r in zip(pos, rows)]
     extras = [extras_line(row[5], *(row[6:] if bonus else (0, 0))) for row in table]
-    footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
+    footer = f"Aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n" + ("🧙‍♂️ Sensitivo · 🎯 9 Darter\n" if bonus else "") + "\n"
     topic = {"message_thread_id": thread_id} if thread_id else {}
 
