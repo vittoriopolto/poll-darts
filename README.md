@@ -104,7 +104,7 @@ giornate concluse (tutti i risultati inseriti): podio = i primi 3 punteggi della
 Nel testo stanno su una seconda riga corta sotto il nome, insieme ai bonus (solo con le regole a giornate):
 `🥇2 🥈1 · 🧙‍♂️3 · 🎯1` = medaglie, quanti Sensitivo e quanti 9 Darter. La riga c'è solo se c'è qualcosa da mostrare.
 
-Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (punti e risposte giuste/votate, es. `🥇 nome - 14pt - 4/4`; provvisoria finché mancano
+Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (punti e risposte giuste / domande della giornata, es. `🥇 nome - 14pt - 4/4`; provvisoria finché mancano
 risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.
 
 ## Tema delle immagini
