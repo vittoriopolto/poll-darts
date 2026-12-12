@@ -1408,6 +1408,18 @@ async def scenario_days():
     rows = {r.user_id: r for r in await database.ranking(event_id=eid)}
     assert (rows[1].points, rows[1].correct, rows[1].answered) == (16, 3, 3)
 
+    # classifica evento: in testo seconda riga con medaglie e bonus, legenda in testa; immagine con le colonne
+    ev = await database.get_event(eid)
+    bot.calls.clear()
+    await h.send_ranking(make_ctx(bot, cfg, database), GROUP, event=ev, text_only=True)
+    text = bot.calls[-1][1][1]
+    assert "🧙‍♂️ Sensitivo · 🎯 9 Darter" in text
+    assert "@user1 – <b>16</b> (3/3, 100%)\n    🥇1 · 🧙‍♂️1 · 🎯1\n" in text, text
+    assert "@user2 – <b>11</b> (2/3, 67%)\n    🥈1 · 🎯1\n" in text, text
+    bot.calls.clear()
+    await h.send_ranking(make_ctx(bot, cfg, database), GROUP, event=ev)
+    assert bot.calls[0][0] == "photo"
+
     # /regole_evento: torna al classico e i punti diventano 1 a partita
     upd, rep = make_update()
     await h.cmd_event_rules(upd, make_ctx(bot, cfg, database, [str(eid), "classico"]))
@@ -1466,12 +1478,12 @@ async def scenario_phases():
     bot.calls.clear()
     await h.cmd_ranking_phase(upd, make_ctx(bot, cfg, database, [str(f1), "txt"]))
     text = bot.calls[-1][1][1]
-    assert "1° turno" in text and "@user1 – <b>3</b> (1/2, 50%)   🥇\n" in text and "@user2 – <b>3</b> (1/2, 50%)   🥇\n" in text
+    assert "1° turno" in text and "@user1 – <b>3</b> (1/2, 50%)\n    🥇1\n" in text and "@user2 – <b>3</b> (1/2, 50%)\n    🥇1\n" in text
 
     bot.calls.clear()
     await h.cmd_ranking_event(upd, make_ctx(bot, cfg, database, ["txt"]))
     text = bot.calls[-1][1][1]
-    assert "@user1 – <b>6</b> (2/3, 67%)   🥇2" in text and "@user2 – <b>3</b> (1/3, 33%)   🥇1" in text
+    assert "@user1 – <b>6</b> (2/3, 67%)\n    🥇2" in text and "@user2 – <b>3</b> (1/3, 33%)\n    🥇1" in text
 
     # /fase senza nome: elenco; /giornata_fase sposta G3 nella fase 1
     upd, rep = make_update()
@@ -1923,6 +1935,30 @@ async def scenario_poll_topic():
     upd, edits = make_cb(f"ptg:{sid3}")
     await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
     assert bot.calls[-1][2]["message_thread_id"] == TOPIC
+
+    # /topic_ranking: classifiche e podio pubblicati dall'admin vanno nel suo topic
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_ranking_topic(in_topic(upd, 99), make_ctx(bot, cfg, database))
+    assert "classifiche" in bot.calls[-1][1][1] and bot.calls[-1][1][0] == ADMIN
+    n = len(bot.calls)
+    upd, edits = make_cb(f"rk:s:{sid}:0:0:go")
+    await h.cb_ranking(upd, make_ctx(bot, cfg, database))
+    assert bot.calls[n:] and all(c[1][0] == GROUP and c[2].get("message_thread_id") == 99 for c in bot.calls[n:])
+    n = len(bot.calls)
+    upd, edits = make_cb(f"fin:{eid}")
+    await h.cb_final_ranking(upd, make_ctx(bot, cfg, database))
+    assert bot.calls[n:] and all(c[2].get("message_thread_id") == 99 for c in bot.calls[n:])
+    # /partite resta nel suo topic
+    upd, edits = make_cb(f"ptg:{sid3}")
+    await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
+    assert bot.calls[-1][2]["message_thread_id"] == TOPIC
+    # tolto /topic_ranking si torna al topic sondaggi
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_ranking_topic(upd, make_ctx(bot, cfg, database, ["no"]))
+    n = len(bot.calls)
+    upd, edits = make_cb(f"rk:s:{sid}:0:0:go")
+    await h.cb_ranking(upd, make_ctx(bot, cfg, database))
+    assert all(c[2].get("message_thread_id") == TOPIC for c in bot.calls[n:])
     await database.close()
 
 

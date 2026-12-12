@@ -102,6 +102,20 @@ async def matches_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dic
     return await game_kw(ctx, chat_id)
 
 
+def _ranking_topic_key(chat_id: int) -> str:
+    return f"ranking_topic:{chat_id}"
+
+
+async def ranking_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
+    """Argomenti extra per le classifiche e il podio pubblicati dall'admin nel gruppo: topic di /topic_ranking,
+    altrimenti quello dei sondaggi."""
+    if chat_id is not None and chat_id < 0:
+        value = await db(ctx).get_setting(_ranking_topic_key(chat_id))
+        if value and value.isdigit():
+            return {"message_thread_id": int(value)}
+    return await game_kw(ctx, chat_id)
+
+
 async def game_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
     """Argomenti extra per mandare un contenuto del gioco nel topic sondaggi (vuoti se non c'è)."""
     tid = await poll_topic(ctx, chat_id)
@@ -1623,6 +1637,16 @@ async def cmd_matches_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         off_text="da ora partite e tabellone vanno nel topic sondaggi (o nel generale se non c'è).")
 
 
+async def cmd_ranking_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/topic_ranking (admin, nel gruppo con i topic): classifiche e podio pubblicati dall'admin vanno nel topic
+    in cui è scritto. Senza, vanno nel topic sondaggi (o nel generale)."""
+    await _topic_command(
+        update, ctx, cmd="topic_ranking", key=_ranking_topic_key(update.effective_chat.id), label="ranking",
+        what="le classifiche (/ranking, /ranking_giornata, /ranking_fase, /ranking_evento) e il podio "
+             "(/classifica_finale)",
+        off_text="da ora classifiche e podio vanno nel topic sondaggi (o nel generale se non c'è).")
+
+
 # ---------------------------------------------------------------- step 2: /lancia_sondaggi
 
 async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3024,14 +3048,18 @@ def pop_txt_flag(ctx: ContextTypes.DEFAULT_TYPE) -> bool:
     return found
 
 
-def medals_text(medals: list[int] | None, compact: bool) -> str:
-    """🥇4 🥈3 🥉5 (compact, classifica evento) oppure 🥇🥇🥇🥇🥈… (classifica di fase). Vuoto se nessuna."""
+def medals_text(medals: list[int] | None) -> str:
+    """🥇4 🥈3 🥉5 (podi di giornata). Vuoto se nessuna."""
     if not medals:
         return ""
-    parts = [(m, n) for m, n in zip("🥇🥈🥉", medals) if n]
-    if compact:
-        return " ".join(f"{m}{n}" for m, n in parts)
-    return "".join(m * n for m, n in parts)
+    return " ".join(f"{m}{n}" for m, n in zip("🥇🥈🥉", medals) if n)
+
+
+def extras_line(medals: list[int] | None, sensitivo: int = 0, nine_dart: int = 0) -> str:
+    """Seconda riga della classifica in testo: 🥇2 🥈1 · 🧙‍♂️3 · 🎯1 (vuota se non c'è niente)."""
+    parts = [medals_text(medals)] + ([f"🧙‍♂️{sensitivo}"] if sensitivo else []) \
+        + ([f"🎯{nine_dart}"] if nine_dart else [])
+    return " · ".join(p for p in parts if p)
 
 
 async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session: Session | None = None,
@@ -3041,41 +3069,48 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
 
     tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
 
-    Classifiche di fase ed evento: accanto al nome le medaglie vinte nelle giornate concluse."""
+    Classifiche di fase ed evento: accanto al nome le medaglie vinte nelle giornate concluse.
+    Col regolamento a giornate anche i bonus Sensitivo e 9 Darter (colonne nell'immagine, seconda riga nel testo)."""
     c, d = cfg(ctx), db(ctx)
-    medal_mode = None  # None = niente medaglie, True = 🥇4 compatte, False = ripetute
+    with_medals = False
+    rules_ev = None  # evento da cui prendere il regolamento (bonus solo con "giornate")
     if phase:
         ev = await d.get_event(phase.event_id)
         rows = await d.ranking(phase_id=phase.id, tag=tag)
         done, total = await d.results_progress(phase_id=phase.id)
         title = "Classifica fase"
         subtitle = f"{phase.name}" + (f" · {ev.name}" if ev else "") + f" · risultati {done}/{total}"
-        medal_mode = False
+        with_medals, rules_ev = True, ev
     elif event:
         rows = await d.ranking(event_id=event.id, tag=tag)
         done, total = await d.results_progress(event_id=event.id)
         state = "in corso" if event.ended_at is None else "concluso"
         title, subtitle = "Classifica evento", f"{event.name} ({state}) · risultati {done}/{total}"
-        medal_mode = True
+        with_medals, rules_ev = True, event
     elif session:
         rows = await d.ranking(session_id=session.id, tag=tag)
         done, total = await d.results_progress(session_id=session.id)
         title, subtitle = "Classifica giornata", f"{session.name} · risultati {done}/{total}"
+        rules_ev = await d.get_event(session.event_id) if session.event_id else None
     else:
         rows = await d.ranking(chat_id=scope_chat, tag=tag)
         done, total = await d.results_progress(chat_id=scope_chat)
         title, subtitle = "Classifica globale", f"Tutti gli eventi · risultati {done}/{total}"
+
+    def n_bonus(r) -> tuple[int, int]:
+        return (len(r.score.sensitivo), len(r.score.nine_dart)) if r.score else (0, 0)
+
+    bonus = (rules_ev is not None and rules_ev.rules == scoring.RULES_DAYS) or any(any(n_bonus(r)) for r in rows)
     pos = competition_positions([r.points for r in rows])
     table = [(p, r.display, r.points, r.answered, r.correct,
-              (r.score.medals if r.score and medal_mode is not None else None)) for p, r in zip(pos, rows)]
-    medals = ([medals_text(r.score.medals if r.score else None, medal_mode) for r in rows]
-              if medal_mode is not None else [""] * len(rows))
+              (r.score.medals if r.score and with_medals else None), *n_bonus(r)) for p, r in zip(pos, rows)]
+    extras = [extras_line(row[5], *(row[6:] if bonus else (0, 0))) for row in table]
     footer = f"SU = voti dati su partite concluse · aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
-    head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n\n"
+    head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n" + ("🧙‍♂️ Sensitivo · 🎯 9 Darter\n" if bonus else "") + "\n"
     topic = {"message_thread_id": thread_id} if thread_id else {}
 
     async def send_text(intro: str = head) -> None:
-        lines = [_rank_line(*row[:5]) + (f"   {m}" if m else "") for row, m in zip(table, medals)] \
+        lines = [_rank_line(*row[:5]) + (f"\n    {x}" if x else "") for row, x in zip(table, extras)] \
             or ["Nessun voto ancora."]
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
@@ -3093,7 +3128,7 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     try:
         pages = images.chunks(table, 30)
         pngs = [images.ranking_image(title if len(pages) == 1 else f"{title} ({i + 1}/{len(pages)})",
-                                     subtitle, page, footer) for i, page in enumerate(pages)]
+                                     subtitle, page, footer, bonus=bonus) for i, page in enumerate(pages)]
         if len(pngs) == 1:
             await ctx.bot.send_photo(chat_id, pngs[0], caption=intro, parse_mode=ParseMode.HTML, **topic)
         else:
@@ -3195,7 +3230,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         except (TelegramError, AttributeError):
             await q.edit_message_text("📣 Classifica pubblicata.")
         await send_ranking(ctx, chat_id, scope_chat=chat_id if kind == "g" else None,
-                           thread_id=await poll_topic(ctx, chat_id), **opts)
+                           thread_id=(await ranking_kw(ctx, chat_id)).get("message_thread_id"), **opts)
         return
     group = await _ranking_group(ctx, target)
     if go:
@@ -3204,7 +3239,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await q.answer("Mando…")
         try:
-            await send_ranking(ctx, group, thread_id=await poll_topic(ctx, group), **opts)
+            await send_ranking(ctx, group, thread_id=(await ranking_kw(ctx, group)).get("message_thread_id"), **opts)
         except TelegramError as e:
             log.warning("classifica non inviata al gruppo %s: %s", group, e)
             await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo." + send_error_hint(e))
@@ -3412,12 +3447,12 @@ async def cmd_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         return
     chat = update.effective_chat
     if chat.type != ChatType.PRIVATE:
-        if is_admin(update, ctx):  # l'admin la pubblica nel topic sondaggi, se c'è
+        if is_admin(update, ctx):  # l'admin la pubblica nel topic ranking (o sondaggi), se c'è
             try:
                 await update.effective_message.delete()
             except TelegramError:
                 pass
-            await send_final_ranking(ctx, chat.id, ev, **await game_kw(ctx, chat.id))
+            await send_final_ranking(ctx, chat.id, ev, **await ranking_kw(ctx, chat.id))
         else:
             await send_final_ranking(ctx, chat.id, ev, **here_kw(update))
         return
@@ -3449,7 +3484,7 @@ async def cb_final_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
         return
     await q.answer("Mando…")
     try:
-        await send_final_ranking(ctx, group, ev, **await game_kw(ctx, group))
+        await send_final_ranking(ctx, group, ev, **await ranking_kw(ctx, group))
     except TelegramError as e:
         log.warning("classifica finale non inviata al gruppo %s: %s", group, e)
         await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo." + send_error_hint(e))
@@ -4404,6 +4439,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("smuta", cmd_unmute))
     app.add_handler(CommandHandler("topic_sondaggi", cmd_poll_topic))
     app.add_handler(CommandHandler("topic_partite", cmd_matches_topic))
+    app.add_handler(CommandHandler("topic_ranking", cmd_ranking_topic))
     app.add_handler(CommandHandler("membri", cmd_members))
     app.add_handler(CommandHandler(["risultati_giornata", "risultati_sessione"], cmd_results))
     app.add_handler(CommandHandler("risultato_partita", cmd_match_result))
