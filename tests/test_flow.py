@@ -1389,8 +1389,8 @@ async def scenario_days():
     await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
     text = rep[0]
     assert "<b>TOP 3 di Giornata</b> (provvisoria)" in text
-    assert "🥇 user1 - 8pt" in text          # 3 + 2 Sensitivo + 3
-    assert "🥈 user2 - 3pt\n🥈 user3 - 3pt" in text
+    assert "🥇 user1 - 8pt - 2/2" in text          # 3 + 2 Sensitivo + 3
+    assert "🥈 user2 - 3pt - 1/2\n🥈 user3 - 3pt - 1/2" in text
     assert "🧙‍♂️ Sensitivo: user1" in text and "9 Dart" not in text
 
     # soglia 9 Dart a 2 per questa giornata: user1 la prende (2 giuste), nessun altro
@@ -1403,7 +1403,7 @@ async def scenario_days():
     text = rep[0]
     assert "provvisoria" not in text
     # user1: 3+2+3+3+5 = 16; user2: 3+3+5 = 11
-    assert "🥇 user1 - 16pt" in text and "🥈 user2 - 11pt" in text
+    assert "🥇 user1 - 16pt - 3/3" in text and "🥈 user2 - 11pt - 2/3" in text
     assert "🎯 9 Dart: user1" in text and "🎯 9 Dart: user2" in text
     rows = {r.user_id: r for r in await database.ranking(event_id=eid)}
     assert (rows[1].points, rows[1].correct, rows[1].answered) == (16, 3, 3)

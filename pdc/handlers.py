@@ -930,6 +930,7 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session, extras: bool
 
 async def _day_summary(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list[Match]) -> str:
     """In fondo a /partite (regolamento a giornate): TOP 3 di Giornata e bonus, nomi senza @.
+    Accanto ai punti le risposte giuste / votate (per vedere chi può ancora arrivare al 9 Dart).
 
     Compare appena c'è almeno un risultato; finché ne mancano è "provvisoria"."""
     if not any(m.winner for m in matches):
@@ -941,7 +942,7 @@ async def _day_summary(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list
     partial = " (provvisoria)" if any(m.winner is None for m in matches) else ""
     out = ["", "", f"<b>TOP 3 di Giornata</b>{partial}"]
     for medal, step in zip("🥇🥈🥉", steps):
-        out += [f"{medal} {escape(r.display)} - {r.points}pt" for r in step]
+        out += [f"{medal} {escape(r.display)} - {r.points}pt - {r.correct}/{r.answered}" for r in step]
     bonus = []
     for r in rows:
         n = len(r.score.sensitivo) if r.score else 0
