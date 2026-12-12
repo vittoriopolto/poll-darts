@@ -107,10 +107,10 @@ def parse_start(text: str, tz: ZoneInfo, now: datetime | None = None) -> datetim
 
 
 def competition_positions(points: list[int]) -> list[int]:
-    """Piazzamenti a pari merito stile sportivo: [5,5,3,2,2] -> [1,1,3,4,4]."""
+    """Piazzamenti a pari merito per gradini di punteggio, come podio e medaglie: [5,5,3,2,2] -> [1,1,2,3,3]."""
     out: list[int] = []
     for i, p in enumerate(points):
-        out.append(out[-1] if i and p == points[i - 1] else i + 1)
+        out.append(out[-1] if i and p == points[i - 1] else (out[-1] + 1 if out else 1))
     return out
 
 

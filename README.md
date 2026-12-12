@@ -228,7 +228,7 @@ render.yaml     configurazione Render
 assets/tessdata modello inglese di Tesseract (OCR degli screenshot)
 ```
 
-Punteggio: +1 per ogni voto uguale al vincitore. Pari merito stile sportivo (1, 1, 3…). Le partite
+Punteggio: +1 per ogni voto uguale al vincitore. Pari merito per gradini di punteggio (1, 1, 2, 3…), come podio e medaglie. Le partite
 "non disputate" non danno punti a nessuno. Nell'immagine della classifica la colonna "%" è la
 percentuale di pronostici giusti sui voti dati a partite che hanno già un risultato (arrotondata); nel testo
 tra parentesi ci sono giuste / votate. Aggiungendo `txt` ai comandi di classifica (es. `/ranking txt`,
