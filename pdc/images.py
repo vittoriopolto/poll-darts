@@ -7,6 +7,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+from .scoring import NINE_DART_POINTS, SENSITIVO_POINTS
+
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
 FONT_REG = ASSETS / "fonts" / "DejaVuSans.ttf"
 FONT_BOLD = ASSETS / "fonts" / "DejaVuSans-Bold.ttf"
@@ -167,13 +169,34 @@ def cover_image(title: str, session_name: str, lines: list[str]) -> bytes:
     return _png(img)
 
 
-def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int]], footer: str = "") -> bytes:
-    """rows: (posizione, nome, punti, partite con risultato votate[, risposte giuste[, medaglie]]).
+SENSITIVO_COLOR = (165, 105, 235)
+
+
+def _icon_sensitivo(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float) -> None:
+    """Sfera di cristallo viola con riflesso e base (bonus Sensitivo)."""
+    d.rounded_rectangle((cx - r * 0.8, cy + r * 0.55, cx + r * 0.8, cy + r * 1.0), radius=3, fill=(150, 110, 60))
+    d.ellipse((cx - r, cy - r * 1.05, cx + r, cy + r * 0.85), fill=SENSITIVO_COLOR)
+    d.ellipse((cx - r * 0.55, cy - r * 0.75, cx - r * 0.1, cy - r * 0.3), fill=(230, 210, 255))
+
+
+def _icon_nine_dart(d: ImageDraw.ImageDraw, cx: float, cy: float, r: float) -> None:
+    """Bersaglio con anelli verde/crema/rosso (bonus 9 Darter)."""
+    for k, col in ((1.0, (20, 20, 20)), (0.85, (0, 140, 70)), (0.65, (235, 225, 190)), (0.45, (210, 30, 30)),
+                   (0.22, (0, 140, 70)), (0.1, (210, 30, 30))):
+        d.ellipse((cx - r * k, cy - r * k, cx + r * k, cy + r * k), fill=col)
+
+
+def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int]], footer: str = "",
+                  bonus: bool = False) -> bytes:
+    """rows: (posizione, nome, punti, partite con risultato votate[, risposte giuste[, medaglie[, sensitivi,
+    nine_dart]]]).
 
     La % è risposte giuste / votate (senza il 5° valore si usano i punti, come una volta).
-    medaglie = [ori, argenti, bronzi] dei podi di giornata: dischetti col numero accanto al nome."""
-    W = 1000
-    head_h, row_h, foot_h = 225, 64, 70
+    medaglie = [ori, argenti, bronzi] dei podi di giornata: dischetti col numero accanto al nome.
+    bonus=True: due colonne in più (sfera = Sensitivo, bersaglio = 9 Darter) e la legenda in fondo."""
+    W = 1120 if bonus else 1000
+    head_h, row_h = 225, 64
+    foot_h = 110 if bonus else 70
     n = max(len(rows), 1)
     H = head_h + n * row_h + foot_h
     img = _background(W, H)
@@ -186,15 +209,22 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
     hf = _font(20, True)
     for label, cx in (("PUNTI", W - 300), ("SU", W - 195), ("%", W - 95)):
         d.text((cx - d.textlength(label, font=hf) / 2, head_h - 30), label, font=hf, fill=MUTED)
+    sens_x, nine_x = W - 480, W - 400  # colonne bonus
+    if bonus:
+        _icon_sensitivo(d, sens_x, head_h - 19, 12)
+        _icon_nine_dart(d, nine_x, head_h - 19, 12)
 
     # podio con i colori del logo: rosso, blu, beige
     podium = {1: RED, 2: BLUE, 3: CREAM}
     name_f, pos_f, pts_f, sm_f = _font(32, True), _font(28, True), _font(36, True), _font(26)
+    bonus_f = _font(28, True)
     if not rows:
         d.text((50, head_h + 14), "Nessun voto ancora.", font=_font(30), fill=MUTED)
     for i, (pos, name, pts, answered, *rest) in enumerate(rows):
         right = rest[0] if rest else pts
         medals = rest[1] if len(rest) > 1 and rest[1] else [0, 0, 0]
+        sens = rest[2] if len(rest) > 2 else 0
+        nine = rest[3] if len(rest) > 3 else 0
         y = head_h + i * row_h
         d.rectangle((30, y + 4, W - 30, y + row_h - 4), fill=PANEL if i % 2 == 0 else PANEL_ALT)
         col = podium.get(pos)
@@ -206,8 +236,8 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
             d.text((68 - pw / 2, y + 16), ptxt, font=pos_f, fill=_on(col))
         else:
             d.text((52, y + 16), f"{pos}.", font=pos_f, fill=MUTED)
-        # medaglie a destra del nome, allineate prima della colonna PUNTI
-        mx = W - 360
+        # medaglie a destra del nome, allineate prima delle colonne bonus (o di PUNTI)
+        mx = sens_x - 45 if bonus else W - 360
         md_f = _font(20, True)
         for n, mcol in reversed(list(zip(medals, MEDAL_COLORS))):
             if not n:
@@ -219,6 +249,11 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
             d.ellipse((mx + 3, y + 19, mx + 29, y + 45), outline=tuple(max(0, c - 60) for c in mcol), width=2)
             d.text((mx + 16 - lw / 2, y + 20), label, font=md_f, fill=(25, 20, 10))
             mx -= 4
+        if bonus:
+            for cx, v in ((sens_x, sens), (nine_x, nine)):
+                s = str(v) if v else "·"
+                d.text((cx - d.textlength(s, font=bonus_f) / 2, y + 15), s, font=bonus_f,
+                       fill=WHITE if v else MUTED)
         d.text((115, y + 13), _fit(d, name, name_f, min(W - 490, mx - 125)), font=name_f, fill=WHITE)
         ps = str(pts)
         pw = d.textlength(ps, font=pts_f)
@@ -229,8 +264,24 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
         pc = f"{(right * 200 + answered) // (2 * answered)}%" if answered else "–"
         cw = d.textlength(pc, font=sm_f)
         d.text((W - 95 - cw / 2, y + 17), pc, font=sm_f, fill=CREAM)
+    fy = H - foot_h + 22
+    if bonus:  # legenda: sfera = Sensitivo, bersaglio = 9 Darter, dischetto = podi di giornata
+        ly, lf, x = H - foot_h + 18, _font(22), 50
+        legend = [(_icon_sensitivo, f"Sensitivo (+{SENSITIVO_POINTS})"),
+                  (_icon_nine_dart, f"9 Darter (+{NINE_DART_POINTS})")]
+        if any(len(r) > 5 and r[5] and any(r[5]) for r in rows):
+            legend.append((None, "podi di giornata"))
+        for icon, text in legend:
+            if icon:
+                icon(d, x + 12, ly + 13, 11)
+            else:
+                d.ellipse((x + 1, ly + 2, x + 23, ly + 24), fill=MEDAL_COLORS[0])
+            x += 32
+            d.text((x, ly), text, font=lf, fill=CREAM)
+            x += d.textlength(text, font=lf) + 30
+        fy = ly + 42
     if footer:
-        d.text((50, H - foot_h + 22), _fit(d, footer, _font(22), W - 100), font=_font(22), fill=MUTED)
+        d.text((50, fy), _fit(d, footer, _font(22), W - 100), font=_font(22), fill=MUTED)
     return _png(img)
 
 

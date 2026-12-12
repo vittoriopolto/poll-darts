@@ -56,6 +56,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | gruppo (admin) | `/muta`, `/smuta`, `/membri` | mute manuale; quanti membri il bot conosce |
 | gruppo con topic (admin) | `/topic_sondaggi` | scritto **dentro un topic** (es. «POLL GAME», chiuso agli utenti): da lì in poi copertina, sondaggi, messaggio di chiusura, classifiche e podio pubblicati dall'admin, partite e tabellone vanno in quel topic, e il gruppo **non viene più mutato** durante l'invio. Nel generale senza argomenti mostra l'impostazione; `/topic_sondaggi no` torna al generale. Le classifiche chieste dagli utenti arrivano nel topic in cui scrivono |
 | gruppo con topic (admin) | `/topic_partite` | come sopra, per gli **aggiornamenti partite**: `/partite` (con i risultati) e il tabellone mandati nel gruppo vanno nel topic in cui lo scrivi. Senza, vanno nel topic sondaggi. `/topic_partite no` per toglierlo. Nel gruppo `/partite` non mostra le domande extra (in privato sì) |
+| gruppo con topic (admin) | `/topic_ranking` | come sopra, per le **classifiche** (`/ranking`, `/ranking_giornata`, `/ranking_fase`, `/ranking_evento`) e il podio (`/classifica_finale`) pubblicati dall'admin. Senza, vanno nel topic sondaggi. `/topic_ranking no` per toglierlo |
 | privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo. Sotto, 🔔 Attiva notifiche / 🔕 Disattiva notifiche: chi le attiva riceve in privato «Sondaggi pubblicati» con il tasto 🗳️ Vai a votare (apre il gruppo sul primo sondaggio). Di default spente; chi blocca il bot viene tolto dagli avvisi |
 | privato (admin) | `/notifica [ID]` | rimanda a mano l'avviso in privato della giornata (default: l'ultima lanciata) |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
@@ -100,7 +101,8 @@ Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/
 (`/fase` senza nome elenca le fasi, `/giornata_fase ID_giornata ID_fase` sposta una giornata; con solo l'ID giornata, o col tasto 🔀 in `/giornate`, scegli la fase coi tasti). `/ranking_fase [id]`
 dà la classifica della fase. Nelle classifiche di fase ed evento accanto al nome ci sono le medaglie vinte nelle
 giornate concluse (tutti i risultati inseriti): podio = i primi 3 punteggi della giornata, a pari punti stessa medaglia.
-Fase: 🥇🥇🥈 ripetute; evento: 🥇4 🥈3 🥉5.
+Nel testo stanno su una seconda riga corta sotto il nome, insieme ai bonus (solo con le regole a giornate):
+`🥇2 🥈1 · 🧙‍♂️3 · 🎯1` = medaglie, quanti Sensitivo e quanti 9 Darter. La riga c'è solo se c'è qualcosa da mostrare.
 
 Con le regole a giornate `/partite ID` aggiunge in fondo la **TOP 3 di Giornata** (provvisoria finché mancano
 risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte giuste / votate.
@@ -110,7 +112,8 @@ risultati) e i **Bonus**. Nella classifica, tra parentesi, ci sono risposte gius
 `/tema mondiale` mette tutte le immagini (copertina, classifiche, podio, tabellone, consigli, quanti siamo) in
 verde/giallo come il tabellone del Mondiale; `/tema classico` torna al rosso/blu del logo. La scelta resta salvata.
 Nelle classifiche di fase ed evento l'immagine mostra le medaglie dei podi di giornata (dischetti oro/argento/bronzo
-col numero).
+col numero). Con le regole a giornate ci sono anche due colonne prima di PUNTI: sfera viola = bonus Sensitivo,
+bersaglio = bonus 9 Darter (puntino se zero), con la legenda in fondo.
 
 ## Come funziona Telegram (cose importanti)
 
