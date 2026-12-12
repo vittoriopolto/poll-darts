@@ -930,7 +930,7 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session, extras: bool
 
 async def _day_summary(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list[Match]) -> str:
     """In fondo a /partite (regolamento a giornate): TOP 3 di Giornata e bonus, nomi senza @.
-    Accanto ai punti le risposte giuste / domande della giornata (annullate escluse).
+    Accanto ai punti le risposte giuste / domande che hanno già il risultato (annullate escluse).
 
     Compare appena c'è almeno un risultato; finché ne mancano è "provvisoria"."""
     if not any(m.winner for m in matches):
@@ -940,7 +940,7 @@ async def _day_summary(ctx: ContextTypes.DEFAULT_TYPE, s: Session, matches: list
     if not steps:
         return ""
     partial = " (provvisoria)" if any(m.winner is None for m in matches) else ""
-    questions = sum(1 for m in matches if m.winner != 0)  # tutte le domande della giornata, tranne le annullate
+    questions = sum(1 for m in matches if m.winner)  # domande che hanno già il risultato (annullate escluse)
     out = ["", "", f"<b>TOP 3 di Giornata</b>{partial}"]
     for medal, step in zip("🥇🥈🥉", steps):
         out += [f"{medal} {escape(r.display)} - {r.points}pt - {r.correct}/{questions}" for r in step]
