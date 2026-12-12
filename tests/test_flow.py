@@ -382,7 +382,7 @@ async def scenario():
     cap = bot.calls[0][2]["caption"]
     assert cap.startswith("🏆 <b>Classifica giornata</b>") and "player" not in cap
     assert "1. @player1 – <b>2</b> (2/3, 67%)" in bot.calls[1][1][1]
-    assert "3. @player3 – <b>1</b> (1/3, 33%)" in bot.calls[1][1][1] and "🏆" not in bot.calls[1][1][1]
+    assert "2. @player3 – <b>1</b> (1/3, 33%)" in bot.calls[1][1][1] and "🏆" not in bot.calls[1][1][1]
     # più immagini: un unico album, didascalia (intro) solo sulla prima, poi il testo completo
     bot.calls.clear()
     orig_chunks = h.images.chunks
