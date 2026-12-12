@@ -194,7 +194,7 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
     La % è risposte giuste / votate (senza il 5° valore si usano i punti, come una volta).
     medaglie = [ori, argenti, bronzi] dei podi di giornata: dischetti col numero accanto al nome.
     bonus=True: due colonne in più (sfera = Sensitivo, bersaglio = 9 Darter) e la legenda in fondo."""
-    W = 1120 if bonus else 1000
+    W = 1020 if bonus else 900
     head_h, row_h = 225, 64
     foot_h = 110 if bonus else 70
     n = max(len(rows), 1)
@@ -207,9 +207,9 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
     d.text((50, 40), title, font=tf, fill=WHITE)
     d.text((50, 118), _fit(d, subtitle, _font(26), W - 300), font=_font(26), fill=CREAM)
     hf = _font(20, True)
-    for label, cx in (("PUNTI", W - 300), ("SU", W - 195), ("%", W - 95)):
+    for label, cx in (("PUNTI", W - 215), ("%", W - 95)):
         d.text((cx - d.textlength(label, font=hf) / 2, head_h - 30), label, font=hf, fill=MUTED)
-    sens_x, nine_x = W - 480, W - 400  # colonne bonus
+    sens_x, nine_x = W - 395, W - 315  # colonne bonus
     if bonus:
         _icon_sensitivo(d, sens_x, head_h - 19, 12)
         _icon_nine_dart(d, nine_x, head_h - 19, 12)
@@ -237,7 +237,7 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
         else:
             d.text((52, y + 16), f"{pos}.", font=pos_f, fill=MUTED)
         # medaglie a destra del nome, allineate prima delle colonne bonus (o di PUNTI)
-        mx = sens_x - 45 if bonus else W - 360
+        mx = sens_x - 45 if bonus else W - 275
         md_f = _font(20, True)
         for n, mcol in reversed(list(zip(medals, MEDAL_COLORS))):
             if not n:
@@ -254,13 +254,10 @@ def ranking_image(title: str, subtitle: str, rows: list[tuple[int, str, int, int
                 s = str(v) if v else "·"
                 d.text((cx - d.textlength(s, font=bonus_f) / 2, y + 15), s, font=bonus_f,
                        fill=WHITE if v else MUTED)
-        d.text((115, y + 13), _fit(d, name, name_f, min(W - 490, mx - 125)), font=name_f, fill=WHITE)
+        d.text((115, y + 13), _fit(d, name, name_f, mx - 125), font=name_f, fill=WHITE)
         ps = str(pts)
         pw = d.textlength(ps, font=pts_f)
-        d.text((W - 300 - pw / 2, y + 10), ps, font=pts_f, fill=col or WHITE)
-        a = str(answered)
-        aw = d.textlength(a, font=sm_f)
-        d.text((W - 195 - aw / 2, y + 17), a, font=sm_f, fill=MUTED)
+        d.text((W - 215 - pw / 2, y + 10), ps, font=pts_f, fill=col or WHITE)
         pc = f"{(right * 200 + answered) // (2 * answered)}%" if answered else "–"
         cw = d.textlength(pc, font=sm_f)
         d.text((W - 95 - cw / 2, y + 17), pc, font=sm_f, fill=CREAM)
