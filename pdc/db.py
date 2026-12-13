@@ -817,17 +817,24 @@ class DB:
             "SELECT match_id, choice FROM votes WHERE user_id = $1 AND match_id = ANY($2::int[])", user_id, match_ids)
         return {r["match_id"]: r["choice"] for r in rows}
 
+    async def sessions_awaiting_results(self) -> list[Session]:
+        """Giornate lanciate con almeno un sondaggio pubblicato senza risultato (per /aggiungi_voto)."""
+        rows = await self.pool.fetch(
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
+            "FROM sessions s WHERE launched_at IS NOT NULL AND EXISTS (SELECT 1 FROM matches m WHERE "
+            "m.session_id = s.id AND m.poll_id IS NOT NULL AND m.winner IS NULL) ORDER BY starts_at, id")
+        return [Session(**dict(r)) for r in rows]
+
     async def add_vote_for(self, match_id: int, user_id: int, choice: int, now: datetime) -> str:
-        """Voto inserito dall'admin per conto di un utente (/aggiungi_voto). Esito: 'ok', 'unknown' o 'too_late'.
-        Vale come un voto normale; se l'utente poi vota nel sondaggio, il suo voto lo sostituisce."""
+        """Voto inserito dall'admin per conto di un utente (/aggiungi_voto). Esito: 'ok', 'unknown' o 'has_result'.
+        Vale anche a sondaggio chiuso, purché la partita non abbia ancora il risultato. Conta come un voto normale;
+        se l'utente poi vota nel sondaggio (ancora aperto), il suo voto lo sostituisce."""
         async with self.pool.acquire() as con:
-            row = await con.fetchrow(
-                "SELECT s.starts_at, s.launched_at, s.closed_at FROM matches m JOIN sessions s ON s.id = m.session_id "
-                "WHERE m.id = $1", match_id)
-            if row is None:
+            row = await con.fetchrow("SELECT poll_id, winner FROM matches WHERE id = $1", match_id)
+            if row is None or row["poll_id"] is None:
                 return "unknown"
-            if row["closed_at"] is not None or now >= row["starts_at"] - self.close_delta:
-                return "too_late"
+            if row["winner"] is not None:
+                return "has_result"
             await con.execute(
                 """INSERT INTO votes (match_id, user_id, choice, voted_at) VALUES ($1, $2, $3, $4)
                    ON CONFLICT (match_id, user_id) DO UPDATE SET choice = EXCLUDED.choice, voted_at = EXCLUDED.voted_at""",

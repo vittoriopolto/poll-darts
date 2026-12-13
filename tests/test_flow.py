@@ -2102,15 +2102,31 @@ async def scenario_add_vote():
     await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
     assert await database.user_votes(444, [m1.id]) == {m1.id: 1}
 
-    # conta in classifica come un voto normale
+    # sondaggi chiusi (chiusura anticipata) ma partite senza risultato: si può ancora votare
+    await database.mark_closed(sid)
+    upd, edits = make_cb(f"av:444:v:{m2.id}:1")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Salvato" in edits[0] and "sondaggi chiusi" in edits[0], edits
+    assert await database.user_votes(444, [m2.id]) == {m2.id: 1}
+
+    # con il risultato inserito la partita sparisce e il voto viene rifiutato; conta in classifica
     await database.set_winner(m1.id, 1)
     rows = await database.ranking(session_id=sid)
     assert any(r.user_id == 444 and r.points > 0 for r in rows), rows
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["444"]))
+    assert [r[0].callback_data for r in markups[-1].inline_keyboard] == [f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:end"]
+    upd, edits = make_cb(f"av:444:v:{m1.id}:2")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "già il risultato" in edits[0], edits
+    assert await database.user_votes(444, [m1.id]) == {m1.id: 1}
+    assert await database.add_vote_for(m1.id, 444, 2, datetime.now(timezone.utc)) == "has_result"
 
     # Fine: riepilogo
     upd, edits = make_cb("av:444:end")
     await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
-    assert "2/3" in edits[0] and "Littler" in edits[0], edits
+    assert "2/2" in edits[0] and "Price" in edits[0], edits
 
     # per nome, più risultati → scelta
     await database.upsert_user(555, None, "Mario", "Bianchi", GROUP)
@@ -2120,13 +2136,12 @@ async def scenario_add_vote():
     assert "più utenti" in rep[0]
     assert sorted(r[0].callback_data for r in markups[-1].inline_keyboard) == ["av:444", "av:555"]
 
-    # dopo l'orario di chiusura: niente partite, voto rifiutato
-    await database.set_session_start(sid, datetime.now(TZ) + timedelta(minutes=2))
-    upd, edits = make_cb(f"av:444:v:{m2.id}:1")
-    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
-    assert "già chiusa" in edits[0] and "Nessuna partita aperta" in edits[0], edits
-    assert await database.user_votes(444, [m2.id]) == {}
-    assert await database.add_vote_for(m2.id, 444, 1, datetime.now(timezone.utc)) == "too_late"
+    # tutti i risultati inseriti: niente partite
+    await database.set_winner(m2.id, 1)
+    await database.set_winner(wm.id, 1)
+    upd, rep = make_update()
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@mario_r"]))
+    assert "Nessuna partita disponibile" in rep[0], rep
     await database.close()
 
 
