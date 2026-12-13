@@ -795,6 +795,45 @@ class DB:
                 row["id"], user_id, choice, now)
             return "ok", row["chat_id"]
 
+    async def find_users(self, ref: str, limit: int = 10) -> list[tuple[int, str | None, str | None, str | None]]:
+        """Utenti registrati per /aggiungi_voto: ID numerico, @username, oppure nome/cognome (parte del testo)."""
+        ref = ref.strip().lstrip("@").strip()
+        if not ref:
+            return []
+        cols = "SELECT user_id, username, first_name, last_name FROM users"
+        if ref.lstrip("-").isdigit():
+            rows = await self.pool.fetch(f"{cols} WHERE user_id = $1", int(ref))
+        else:
+            rows = await self.pool.fetch(f"{cols} WHERE lower(username) = lower($1)", ref)
+            if not rows:
+                rows = await self.pool.fetch(
+                    f"{cols} WHERE concat_ws(' ', first_name, last_name) ILIKE '%' || $1 || '%' "
+                    "OR username ILIKE '%' || $1 || '%' ORDER BY username NULLS LAST LIMIT $2", ref, limit)
+        return [(r["user_id"], r["username"], r["first_name"], r["last_name"]) for r in rows]
+
+    async def user_votes(self, user_id: int, match_ids: list[int]) -> dict[int, int]:
+        """{match_id: scelta} dei voti dell'utente su quelle partite."""
+        rows = await self.pool.fetch(
+            "SELECT match_id, choice FROM votes WHERE user_id = $1 AND match_id = ANY($2::int[])", user_id, match_ids)
+        return {r["match_id"]: r["choice"] for r in rows}
+
+    async def add_vote_for(self, match_id: int, user_id: int, choice: int, now: datetime) -> str:
+        """Voto inserito dall'admin per conto di un utente (/aggiungi_voto). Esito: 'ok', 'unknown' o 'too_late'.
+        Vale come un voto normale; se l'utente poi vota nel sondaggio, il suo voto lo sostituisce."""
+        async with self.pool.acquire() as con:
+            row = await con.fetchrow(
+                "SELECT s.starts_at, s.launched_at, s.closed_at FROM matches m JOIN sessions s ON s.id = m.session_id "
+                "WHERE m.id = $1", match_id)
+            if row is None:
+                return "unknown"
+            if row["closed_at"] is not None or now >= row["starts_at"] - self.close_delta:
+                return "too_late"
+            await con.execute(
+                """INSERT INTO votes (match_id, user_id, choice, voted_at) VALUES ($1, $2, $3, $4)
+                   ON CONFLICT (match_id, user_id) DO UPDATE SET choice = EXCLUDED.choice, voted_at = EXCLUDED.voted_at""",
+                match_id, user_id, choice, now)
+            return "ok"
+
     async def vote_counts(self, session_id: int) -> dict[int, int]:
         rows = await self.pool.fetch(
             "SELECT m.id, count(v.user_id) AS n FROM matches m LEFT JOIN votes v ON v.match_id = m.id "
