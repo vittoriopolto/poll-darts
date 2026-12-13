@@ -22,7 +22,7 @@ from telegram.warnings import PTBUserWarning
 from . import bracket, images, livescore, ocr, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
-                 winner_options)
+                 display_name, winner_options)
 from .parsing import ParseError, competition_positions, fmt_dt, parse_matches, parse_start, split_winner
 
 log = logging.getLogger(__name__)
@@ -522,6 +522,8 @@ HELP_ADMIN = (
     "in programma; se il sondaggio è già nel gruppo chiede se rilanciarlo (i voti vecchi si cancellano)\n"
     "/escludi_partita <i>id_partita</i> – cancella i voti di quella partita (e delle sue extra): non conta in "
     "classifica, ma resta in programma\n"
+    "/aggiungi_voto <i>@username</i> – vota per conto di un utente (in privato, a bottoni): solo partite con il "
+    "sondaggio ancora aperto; nel sondaggio di Telegram non si vede, ma conta per punti e classifiche\n"
     f"🏆 <i>riga</i> <code>WINNER</code> <i>nell'elenco partite</i> – sondaggio in più «chi vince l'evento» con i giocatori "
     f"della giornata (vale {WINNER_POINTS} punti)\n"
     "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una giornata già creata (se già lanciata: "
@@ -1540,6 +1542,145 @@ async def cb_exclude_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     n = await d.delete_family_votes(m.id)
     await q.edit_message_text(f"🚫 {_num(m)}{m.label()} esclusa dal conteggio: cancellati {n} voti."
                               + (" Sondaggio chiuso nel gruppo." if stopped else ""))
+
+
+# ---------------------------------------------------------------- /aggiungi_voto
+# L'admin vota per conto di un utente (es. si è dimenticato): il voto non compare nel sondaggio di Telegram,
+# ma conta per punti, classifiche e bonus come gli altri. Solo partite con il sondaggio ancora aperto.
+# callback_data: av:<uid> (elenco), av:<uid>:m:<mid> (scelta), av:<uid>:v:<mid>:<n> (salva), av:<uid>:end
+
+ADD_VOTE_USAGE = ("Uso: /aggiungi_voto <i>@username</i> (oppure l'ID numerico o il nome).\n"
+                  "Poi tocchi la partita e il giocatore votato, una partita dopo l'altra.")
+
+
+def _user_name(row: tuple) -> str:
+    return display_name(row[1], row[2], row[3])
+
+
+def _btn_text(text: str, limit: int = 60) -> str:
+    return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+async def _open_vote_matches(ctx: ContextTypes.DEFAULT_TYPE) -> list[tuple[Session, list[Match]]]:
+    """Giornate con i sondaggi ancora aperti (prima dell'orario di chiusura) e i loro sondaggi pubblicati."""
+    d, c, now = db(ctx), cfg(ctx), now_utc()
+    out = []
+    for s in await d.open_sessions():
+        if now >= close_time(s, c):
+            continue
+        ms = [m for m in await d.get_matches(s.id) if m.poll_id]
+        if ms:
+            out.append((s, ms))
+    return out
+
+
+async def _add_vote_menu(ctx: ContextTypes.DEFAULT_TYPE, uid: int, head: str = "") -> tuple[str, InlineKeyboardMarkup | None]:
+    d, c = db(ctx), cfg(ctx)
+    users = await d.find_users(str(uid))
+    if not users:
+        return "Utente non trovato.", None
+    name = escape(_user_name(users[0]))
+    groups = await _open_vote_matches(ctx)
+    lines = [head] if head else []
+    lines.append(f"🗳 Voti per conto di <b>{name}</b>")
+    if not groups:
+        lines.append("\nNessuna partita aperta: si può aggiungere un voto solo prima della chiusura dei sondaggi.")
+        return "\n".join(lines), None
+    voted = await d.user_votes(uid, [m.id for _, ms in groups for m in ms])
+    rows = []
+    for s, ms in groups:
+        lines.append(f"📁 #{s.id} {escape(s.name)} – voti aperti fino alle {close_time(s, c).astimezone(c.tz):%H:%M}")
+        for m in ms:
+            mark = "✅" if m.id in voted else "▫️"
+            rows.append([InlineKeyboardButton(_btn_text(f"{mark} {_num(m)}{m.label()}"),
+                                              callback_data=f"av:{uid}:m:{m.id}")])
+    lines.append("\nTocca una partita e poi il giocatore votato. ✅ = ha già un voto.")
+    rows.append([InlineKeyboardButton("🏁 Fine", callback_data=f"av:{uid}:end")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def cmd_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/aggiungi_voto @username: inserisce voti a nome di un utente, a bottoni."""
+    if not is_admin(update, ctx):
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await reply(update, "Usa /aggiungi_voto in privato con il bot.")
+        return
+    ref = " ".join(ctx.args or [])
+    if not ref.strip():
+        await reply(update, ADD_VOTE_USAGE)
+        return
+    users = await db(ctx).find_users(ref)
+    if not users:
+        await reply(update, f"Non trovo <b>{escape(ref)}</b> tra gli utenti registrati.\n"
+                            "Il bot conosce una persona solo dopo che ha votato almeno un sondaggio o scritto nel "
+                            "gruppo (anche un semplice messaggio va bene). Prova anche con l'ID numerico (/mio_id).")
+        return
+    if len(users) > 1:
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton(_btn_text(f"{_user_name(u)} ({u[0]})"),
+                                                         callback_data=f"av:{u[0]}")] for u in users])
+        await reply(update, f"Ho trovato più utenti per <b>{escape(ref)}</b>: chi è?", reply_markup=kb)
+        return
+    text, kb = await _add_vote_menu(ctx, users[0][0])
+    await reply(update, text, reply_markup=kb)
+
+
+async def cb_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    await q.answer()
+    d, c = db(ctx), cfg(ctx)
+    parts = q.data.split(":")
+    uid = int(parts[1])
+    action = parts[2] if len(parts) > 2 else ""
+
+    if action == "end":
+        groups = await _open_vote_matches(ctx)
+        users = await d.find_users(str(uid))
+        name = escape(_user_name(users[0])) if users else str(uid)
+        matches = [m for _, ms in groups for m in ms]
+        voted = await d.user_votes(uid, [m.id for m in matches])
+        lines = [f"🏁 Fatto. Voti di <b>{name}</b> sulle partite aperte: {len(voted)}/{len(matches)}"]
+        lines += [f"• {escape(_num(m) + m.label())} → <b>{escape(m.option_name(voted[m.id]))}</b>"
+                  for m in matches if m.id in voted]
+        await q.edit_message_text("\n".join(lines), parse_mode=ParseMode.HTML)
+        return
+
+    if action in ("m", "v"):
+        m = await d.get_match(int(parts[3]))
+        s = await d.get_session(m.session_id) if m else None
+        if m is None or s is None or s.closed_at or now_utc() >= close_time(s, c):
+            text, kb = await _add_vote_menu(ctx, uid, "⛔ Quella partita è già chiusa (o non c'è più): voto non salvato.\n")
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            return
+        n_opts = len(m.options) if m.options else 2
+        if action == "v":
+            choice = int(parts[4])
+            if not 1 <= choice <= n_opts:
+                return
+            res = await d.add_vote_for(m.id, uid, choice, now_utc())
+            head = (f"✅ Salvato: {escape(_num(m) + m.label())} → <b>{escape(m.option_name(choice))}</b>\n"
+                    if res == "ok" else "⛔ Quella partita è già chiusa: voto non salvato.\n")
+            text, kb = await _add_vote_menu(ctx, uid, head)
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            return
+        users = await d.find_users(str(uid))
+        name = escape(_user_name(users[0])) if users else str(uid)
+        prev = (await d.user_votes(uid, [m.id])).get(m.id)
+        text = f"🗳 <b>{escape(_num(m) + m.label())}</b>\nChi ha votato <b>{name}</b>?"
+        if prev:
+            text += (f"\n\n⚠️ Ha già votato <b>{escape(m.option_name(prev))}</b>: "
+                     "toccando un nome il voto viene sovrascritto.")
+        rows = [[InlineKeyboardButton(_btn_text(("✅ " if prev == i else "") + m.option_name(i)),
+                                      callback_data=f"av:{uid}:v:{m.id}:{i}")] for i in range(1, n_opts + 1)]
+        rows.append([InlineKeyboardButton("↩️ Indietro", callback_data=f"av:{uid}")])
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        return
+
+    text, kb = await _add_vote_menu(ctx, uid)
+    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 # ---------------------------------------------------------------- mute / smute
@@ -4438,6 +4579,8 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_edit_match, pattern=r"^mp:\d+:(yes|no)$"))
     app.add_handler(CommandHandler("escludi_partita", cmd_exclude_match))
     app.add_handler(CallbackQueryHandler(cb_exclude_match, pattern=r"^esc:\d+$"))
+    app.add_handler(CommandHandler("aggiungi_voto", cmd_add_vote))
+    app.add_handler(CallbackQueryHandler(cb_add_vote, pattern=r"^av:-?\d+(:|$)"))
     app.add_handler(CommandHandler("lancia_sondaggi", cmd_launch))
     app.add_handler(CommandHandler("muta", cmd_mute))
     app.add_handler(CommandHandler("smuta", cmd_unmute))
@@ -4506,6 +4649,7 @@ BOT_COMMANDS_PRIVATE = [
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("stats", "Statistiche: sondaggi, votanti, giornate pronte"),
+    ("aggiungi_voto", "Vota per conto di un utente: /aggiungi_voto @username"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
     ("notifica", "Rimanda l'avviso sondaggi in privato: /notifica id"),
     ("giornate", "Elenco giornate (/giornate nascoste per le nascoste)"),

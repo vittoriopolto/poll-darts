@@ -2036,3 +2036,99 @@ async def scenario_stats():
 
 def test_stats():
     asyncio.run(scenario_stats())
+
+
+async def scenario_add_vote():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    sid = await database.create_session("Sera", datetime.now(TZ) + timedelta(hours=3), ADMIN,
+                                        [("Littler", "Humphries"), ("Price", "Wade")], winner_poll=True)
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_launch(upd, make_ctx(bot, cfg, database, [str(sid)]))
+    m1, m2, wm = await database.get_matches(sid)
+    await h.on_poll_answer(vote(m1.poll_id, 222, [0]), make_ctx(bot, cfg, database))  # player222 conosciuto
+    await database.upsert_user(444, "mario_r", "Mario", "Rossi", GROUP)
+
+    # non admin: niente
+    upd, rep = make_update(user_id=999, chat_id=999)
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@mario_r"]))
+    assert rep == []
+    # nel gruppo: rimanda al privato
+    upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@mario_r"]))
+    assert "in privato" in rep[0]
+    # utente sconosciuto
+    upd, rep = make_update()
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@nessuno"]))
+    assert "Non trovo" in rep[0] and "registrati" in rep[0]
+
+    # @username (maiuscole indifferenti): elenco partite aperte
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@Mario_R"]))
+    assert "@mario_r" in rep[0] and "Sera" in rep[0], rep
+    kb = markups[-1].inline_keyboard
+    assert [r[0].callback_data for r in kb] == [f"av:444:m:{m1.id}", f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:end"]
+    assert kb[0][0].text.startswith("▫️ 1. Littler - Humphries")
+
+    # tocca la partita → bottoni giocatori → voto salvato
+    upd, edits = make_cb(f"av:444:m:{m1.id}")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Chi ha votato" in edits[0] and "Ha già votato" not in edits[0]
+    upd, edits = make_cb(f"av:444:v:{m1.id}:2")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Salvato" in edits[0] and "Humphries" in edits[0], edits
+    assert await database.user_votes(444, [m1.id]) == {m1.id: 2}
+    # sondaggio vincitore: opzione 4
+    upd, edits = make_cb(f"av:444:v:{wm.id}:4")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Wade" in edits[0]
+    # opzione fuori range: ignorata
+    upd, edits = make_cb(f"av:444:v:{m2.id}:3")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert edits == [] and await database.user_votes(444, [m2.id]) == {}
+
+    # già votato: avviso sovrascrittura, poi sovrascrive
+    upd, edits = make_cb(f"av:444:m:{m1.id}")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Ha già votato <b>Humphries</b>" in edits[0]
+    upd, edits = make_cb(f"av:444:v:{m1.id}:1")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert await database.user_votes(444, [m1.id]) == {m1.id: 1}
+
+    # conta in classifica come un voto normale
+    await database.set_winner(m1.id, 1)
+    rows = await database.ranking(session_id=sid)
+    assert any(r.user_id == 444 and r.points > 0 for r in rows), rows
+
+    # Fine: riepilogo
+    upd, edits = make_cb("av:444:end")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "2/3" in edits[0] and "Littler" in edits[0], edits
+
+    # per nome, più risultati → scelta
+    await database.upsert_user(555, None, "Mario", "Bianchi", GROUP)
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["mario"]))
+    assert "più utenti" in rep[0]
+    assert sorted(r[0].callback_data for r in markups[-1].inline_keyboard) == ["av:444", "av:555"]
+
+    # dopo l'orario di chiusura: niente partite, voto rifiutato
+    await database.set_session_start(sid, datetime.now(TZ) + timedelta(minutes=2))
+    upd, edits = make_cb(f"av:444:v:{m2.id}:1")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "già chiusa" in edits[0] and "Nessuna partita aperta" in edits[0], edits
+    assert await database.user_votes(444, [m2.id]) == {}
+    assert await database.add_vote_for(m2.id, 444, 1, datetime.now(timezone.utc)) == "too_late"
+    await database.close()
+
+
+def test_add_vote():
+    asyncio.run(scenario_add_vote())
