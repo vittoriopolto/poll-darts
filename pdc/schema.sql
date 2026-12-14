@@ -167,3 +167,13 @@ CREATE TABLE IF NOT EXISTS bot_settings (
 
 -- Aggiunto dopo: giornata nascosta dall'elenco /giornate (tasto 👀). Non cambia classifiche né risultati.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS hidden BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- Aggiunto dopo: foto dei giocatori per l'immagine "A vs B" di ogni sondaggio (/profile_pics).
+-- name_key = nome normalizzato (minuscolo, senza accenti/spazi). Le foto PDC sono già in assets/giocatori:
+-- qui stanno quelle caricate dall'admin, che hanno la precedenza.
+CREATE TABLE IF NOT EXISTS player_photos (
+    name_key    TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    image       BYTEA NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);

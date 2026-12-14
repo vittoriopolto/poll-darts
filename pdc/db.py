@@ -304,6 +304,25 @@ class DB:
     async def delete_setting(self, key: str) -> None:
         await self.pool.execute("DELETE FROM bot_settings WHERE key = $1", key)
 
+    # ---------- foto giocatori ----------
+
+    async def get_player_photo(self, name_key: str) -> bytes | None:
+        row = await self.pool.fetchrow("SELECT image FROM player_photos WHERE name_key = $1", name_key)
+        return bytes(row["image"]) if row else None
+
+    async def set_player_photo(self, name_key: str, name: str, image: bytes) -> None:
+        await self.pool.execute(
+            "INSERT INTO player_photos (name_key, name, image) VALUES ($1, $2, $3) "
+            "ON CONFLICT (name_key) DO UPDATE SET name = $2, image = $3, updated_at = now()",
+            name_key, name, image)
+
+    async def delete_player_photo(self, name_key: str) -> bool:
+        return await self.pool.execute("DELETE FROM player_photos WHERE name_key = $1", name_key) != "DELETE 0"
+
+    async def player_photo_names(self) -> dict[str, str]:
+        """name_key -> nome, delle foto caricate dall'admin."""
+        return {r["name_key"]: r["name"] for r in await self.pool.fetch("SELECT name_key, name FROM player_photos")}
+
     async def set_event_rules(self, event_id: int, rules: str) -> None:
         await self.pool.execute("UPDATE events SET rules = $2 WHERE id = $1", event_id, rules)
 

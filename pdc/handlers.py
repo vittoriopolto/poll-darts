@@ -19,7 +19,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, ocr, scoring
+from . import bracket, images, livescore, ocr, photos, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -1878,7 +1878,10 @@ async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await ctx.bot.send_message(chat.id, caption, parse_mode=ParseMode.HTML, **topic)
 
     failed, timed_out, last_err = [], False, None
+    vs_top = await _vs_top(ctx, s)
     for m in matches:
+        if not m.options and not m.is_extra:
+            await _send_vs_image(ctx, chat.id, m, vs_top, topic)
         try:
             await _send_match_poll(ctx, chat.id, m, closes)
         except TelegramError as e:
@@ -2700,6 +2703,202 @@ async def cb_paste_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
                                                           f"(/risultati_giornata {sid}).")
 
 
+# ---------------------------------------------------------------- immagine "A vs B" e foto giocatori
+
+MESI = ["gennaio", "febbraio", "marzo", "aprile", "maggio", "giugno", "luglio", "agosto", "settembre",
+        "ottobre", "novembre", "dicembre"]
+GIORNI = ["lun", "mar", "mer", "gio", "ven", "sab", "dom"]
+
+
+async def _vs_top(ctx: ContextTypes.DEFAULT_TYPE, s: Session) -> str:
+    """Riga in alto dell'immagine VS: data (senza ora) e nome della fase. Es. "VEN 11 DICEMBRE · 1° TURNO"."""
+    when = s.starts_at.astimezone(cfg(ctx).tz)
+    top = f"{GIORNI[when.weekday()]} {when.day} {MESI[when.month - 1]}"
+    phase = await db(ctx).get_phase(s.phase_id) if s.phase_id else None
+    if phase:
+        top += f" · {phase.name}"
+    return top
+
+
+async def _photo_names(ctx: ContextTypes.DEFAULT_TYPE) -> tuple[dict[str, str], dict[str, str]]:
+    """(foto caricate dall'admin, tutte le foto disponibili): name_key -> nome."""
+    uploaded = await db(ctx).player_photo_names()
+    return uploaded, {**photos.bundled(), **uploaded}
+
+
+async def _player_photo(ctx: ContextTypes.DEFAULT_TYPE, name: str,
+                        names: tuple[dict[str, str], dict[str, str]] | None = None) -> bytes | None:
+    uploaded, available = names or await _photo_names(ctx)
+    key = photos.resolve(name, available)
+    if key is None:
+        return None
+    if key in uploaded:
+        return await db(ctx).get_player_photo(key)
+    return photos.bundled_bytes(key)
+
+
+async def _bracket_nats(ctx: ContextTypes.DEFAULT_TYPE, event_id: int | None) -> list[bracket.Player]:
+    got = await db(ctx).get_bracket(event_id) if event_id else None
+    return [bracket.Player.from_json(p) for p in got[1]] if got else []
+
+
+async def _send_vs_image(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, m: Match, top: str, topic: dict) -> None:
+    """Immagine giocatore A vs giocatore B prima del sondaggio. Se qualcosa va storto si va avanti senza."""
+    try:
+        names = await _photo_names(ctx)
+        sides = []
+        draw = None
+        for raw in (m.player1, m.player2):
+            p = bracket.parse_player(raw)
+            if p.nat is None:  # bandiera presa dal tabellone dell'evento, se c'è
+                if draw is None:
+                    s = await db(ctx).get_session(m.session_id)
+                    draw = await _bracket_nats(ctx, s.event_id if s else None)
+                best = max(draw, key=lambda q: livescore.name_score(p.name, q.name), default=None)
+                if best is not None and livescore.name_score(p.name, best.name) == 2:
+                    p.nat = best.nat
+            sides.append((p.name, p.nat, await _player_photo(ctx, p.name, names)))
+        png = await asyncio.to_thread(images.vs_image, top, sides[0], sides[1])
+        await ctx.bot.send_photo(chat_id, png, **topic)
+    except Exception:  # noqa: BLE001 (l'immagine non deve mai bloccare il sondaggio)
+        log.exception("immagine VS non inviata per la partita %s", m.id)
+
+
+PICS_COLS = 3
+PICS_PER_PAGE = 66  # Telegram accetta al massimo 100 tasti per messaggio
+
+
+def _sort_key(name: str) -> tuple[str, str]:
+    first, _, rest = name.partition(" ")
+    return photos.name_key(rest or first), photos.name_key(first)
+
+
+def _short_label(name: str, all_names: list[str]) -> str:
+    """Cognome sul tasto; con cognomi uguali anche l'iniziale ('R. Smith')."""
+    first, _, rest = name.partition(" ")
+    last = rest or first
+    if rest and sum(1 for n in all_names if (n.partition(" ")[2] or n) == last) > 1:
+        return f"{first[0]}. {last}"
+    return last
+
+
+async def _pics_players(ctx: ContextTypes.DEFAULT_TYPE) -> tuple[Event | None, list[str]]:
+    """Giocatori del tabellone dell'evento in corso (o dell'ultimo), in ordine alfabetico per cognome."""
+    ev = await _bracket_event(ctx, "")
+    players = await _bracket_nats(ctx, ev.id if ev else None)
+    names = sorted({p.name for p in players}, key=_sort_key)
+    return ev, names
+
+
+async def _pics_list(ctx: ContextTypes.DEFAULT_TYPE, page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
+    ev, names = await _pics_players(ctx)
+    if not names:
+        return ("📷 Nessun giocatore: prima imposta il tabellone dell'evento con /tabellone_imposta, "
+                "poi qui trovi i suoi giocatori."), None
+    _, available = await _photo_names(ctx)
+    have = {n for n in names if photos.resolve(n, available)}
+    pages = max(1, -(-len(names) // PICS_PER_PAGE))
+    page = min(max(page, 0), pages - 1)
+    chunk = names[page * PICS_PER_PAGE:(page + 1) * PICS_PER_PAGE]
+    btns = [InlineKeyboardButton(f"{'✅' if n in have else '❌'} {_short_label(n, names)}",
+                                 callback_data=f"pp:s:{photos.name_key(n)[:50]}") for n in chunk]
+    rows = [btns[i:i + PICS_COLS] for i in range(0, len(btns), PICS_COLS)]
+    if pages > 1:
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("◀️ Indietro", callback_data=f"pp:l:{page - 1}"))
+        nav.append(InlineKeyboardButton(f"{page + 1}/{pages}", callback_data=f"pp:l:{page}"))
+        if page < pages - 1:
+            nav.append(InlineKeyboardButton("Avanti ▶️", callback_data=f"pp:l:{page + 1}"))
+        rows.append(nav)
+    text = (f"📷 <b>Foto giocatori</b>" + (f" · {escape(ev.name)}" if ev else "") + "\n"
+            f"✅ con foto: <b>{len(have)}</b> · ❌ senza: <b>{len(names) - len(have)}</b>\n\n"
+            "Tocca un giocatore per caricare (o cambiare) la sua foto. Senza foto nell'immagine VS "
+            "c'è una sagoma.")
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def cmd_profile_pics(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_admin(update, ctx):
+        return
+    ctx.user_data.pop("pic_for", None)
+    text, kb = await _pics_list(ctx)
+    await reply(update, text, reply_markup=kb)
+
+
+async def cb_profile_pics(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo per gli admin.", show_alert=True)
+        return
+    await q.answer()
+    _, action, arg = q.data.split(":", 2)
+    if action == "l":
+        ctx.user_data.pop("pic_for", None)
+        text, kb = await _pics_list(ctx, int(arg))
+        try:
+            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        except BadRequest:  # stesso testo (tasto della pagina corrente) o messaggio con foto
+            await ctx.bot.send_message(q.message.chat.id, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        return
+    _, names = await _pics_players(ctx)
+    name = next((n for n in names if photos.name_key(n)[:50] == arg), None)
+    if name is None:
+        await ctx.bot.send_message(q.message.chat.id, "Giocatore non trovato: riapri /profile_pics.")
+        return
+    key = photos.name_key(name)
+    if action == "x":
+        await db(ctx).delete_player_photo(key)
+        ctx.user_data.pop("pic_for", None)
+        await ctx.bot.send_message(q.message.chat.id, f"🗑 Tolta la foto caricata per <b>{escape(name)}</b>.",
+                                   parse_mode=ParseMode.HTML,
+                                   reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton(
+                                       "↩️ Elenco giocatori", callback_data="pp:l:0")]]))
+        return
+    # action == "s": scelta del giocatore
+    ctx.user_data["pic_for"] = {"key": key, "name": name, "t": time.time()}
+    uploaded, available = await _photo_names(ctx)
+    current = await _player_photo(ctx, name, (uploaded, available))
+    rows = [[InlineKeyboardButton("↩️ Elenco giocatori", callback_data="pp:l:0")]]
+    if key in uploaded:
+        rows.insert(0, [InlineKeyboardButton("🗑 Togli la foto caricata", callback_data=f"pp:x:{key[:50]}")])
+    kb = InlineKeyboardMarkup(rows)
+    ask = ("Mandami la foto adesso. Meglio <b>come file</b> e scontornata (PNG con sfondo trasparente): "
+           "come foto normale Telegram toglie la trasparenza e la metto in un riquadro.")
+    if current:
+        await ctx.bot.send_photo(q.message.chat.id, current, parse_mode=ParseMode.HTML, reply_markup=kb,
+                                 caption=f"📷 <b>{escape(name)}</b>: questa è la foto attuale.\n"
+                                         f"Per cambiarla mandamene un'altra. {ask}")
+    else:
+        await ctx.bot.send_message(q.message.chat.id, f"📷 Carica foto di <b>{escape(name)}</b>.\n{ask}",
+                                   parse_mode=ParseMode.HTML, reply_markup=kb)
+
+
+PIC_WAIT = 900  # secondi: dopo aver toccato un giocatore, la foto va mandata entro 15 minuti
+
+
+async def _save_profile_pic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> bool:
+    """Se l'admin ha appena scelto un giocatore in /profile_pics, la foto è la sua. True = gestita."""
+    target = ctx.user_data.get("pic_for")
+    if not target or time.time() - target.get("t", 0) > PIC_WAIT:
+        ctx.user_data.pop("pic_for", None)
+        return False
+    ctx.user_data.pop("pic_for", None)
+    data = await _photo_bytes(update)
+    if data is None:
+        return False
+    try:
+        img = await asyncio.to_thread(photos.prepare, data)
+    except ValueError as e:
+        await reply(update, f"⚠️ {escape(str(e))}. Riprova da /profile_pics.")
+        return True
+    await db(ctx).set_player_photo(target["key"], target["name"], img)
+    await reply(update, f"✅ Foto di <b>{escape(target['name'])}</b> salvata.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Elenco giocatori",
+                                                                         callback_data="pp:l:0")]]))
+    return True
+
+
 # ---------------------------------------------------------------- screenshot di diretta.it (OCR)
 
 SHOT_WINDOW = 600        # secondi: le foto mandate entro 10 minuti si sommano
@@ -2961,6 +3160,8 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Screenshot mandato in privato dall'admin (fuori da /crea_giornata): risultati da salvare oppure
     partite da giocare (dice quali sono già in una giornata e propone di creare le altre)."""
     if not is_admin(update, ctx):
+        return
+    if await _save_profile_pic(update, ctx):
         return
     found = await _ocr_photo(update)
     if found is None:
@@ -4566,6 +4767,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler("ping", cmd_ping))
     app.add_handler(CommandHandler("tema", cmd_theme))
+    app.add_handler(CommandHandler("profile_pics", cmd_profile_pics, filters=private))
+    app.add_handler(CallbackQueryHandler(cb_profile_pics, pattern=r"^pp:[lsx]:"))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^(tag|ntf):(on|off)$"))
     app.add_handler(CommandHandler("notifica", cmd_notify))
@@ -4648,6 +4851,7 @@ BOT_COMMANDS_PRIVATE = [
     ("fase", "Apri una fase: /fase 1° turno (senza nome: elenco)"),
     ("giornata_fase", "Sposta giornata di fase: /giornata_fase id"),
     ("tema", "Colori immagini: /tema mondiale|classico"),
+    ("profile_pics", "Foto dei giocatori per l'immagine VS"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("stats", "Statistiche: sondaggi, votanti, giornate pronte"),
