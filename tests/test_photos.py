@@ -12,12 +12,13 @@ def test_name_key():
 
 def test_bundled_and_resolve():
     b = photos.bundled()
-    assert len(b) == 84 and b["lukelittler"] == "Luke Littler"
+    assert len(b) == 115 and b["lukelittler"] == "Luke Littler"
     assert photos.resolve("Luke Littler", b) == "lukelittler"
     assert photos.resolve("Littler", b) == "lukelittler"           # basta il cognome
     assert photos.resolve("Smith", b) is None              # Michael e Ross: ambiguo
     assert photos.resolve("Ross Smith", b) == "rosssmith"
-    assert photos.resolve("Fallon Sherrock", b) is None
+    assert photos.resolve("Fallon Sherrock", b) == "fallonsherrock"
+    assert photos.resolve("Henry Coates", b) is None
 
 
 def test_vs_image_size():

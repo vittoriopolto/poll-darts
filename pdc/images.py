@@ -820,7 +820,10 @@ def _player_pic(data: bytes | None, h: int, max_w: int) -> Image.Image:
         framed = Image.new("RGBA", (side + 12, side + 12), (0, 0, 0, 0))
         ImageDraw.Draw(framed).rounded_rectangle((0, 0, side + 11, side + 11), radius=side // 10 + 6, fill=RED + (255,))
         framed.paste(pic, (6, 6), pic)
+        framed.info["framed"] = True  # foto con sfondo: va centrata, non appoggiata sulla fascia
         return framed
+    if pic.width / pic.height > 0.85:  # primo piano (solo spalle e testa): più piccolo, come le foto PDC a mezzo busto
+        h = int(h * 0.78)
     s = min(h / pic.height, max_w / pic.width)
     return pic.resize((max(1, int(pic.width * s)), max(1, int(pic.height * s))), Image.LANCZOS)
 
@@ -837,7 +840,8 @@ def vs_image(top: str, p1: tuple[str, str | None, bytes | None], p2: tuple[str, 
     bar_h = 84
     for (name, nat, data), cx in ((p1, 300), (p2, w - 300)):
         pic = _player_pic(data, 520, 540)
-        y = h - bar_h - pic.height if pic.height >= 500 else (h - bar_h - pic.height) // 2 + 40
+        framed = pic.info.get("framed")
+        y = (h - bar_h - pic.height) // 2 + 40 if framed else h - bar_h - pic.height
         img.paste(pic, (cx - pic.width // 2, y), pic)
     d = ImageDraw.Draw(img)
     d.rectangle((0, h - bar_h, w, h), fill=BG)

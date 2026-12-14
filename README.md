@@ -122,7 +122,7 @@ giocatore B a destra, bandiere e nomi in basso, in alto data (senza ora) e nome 
 una sagoma; se l'immagine non parte il sondaggio esce lo stesso.
 
 Le foto si abbinano per nome (basta anche il solo cognome, se è di un solo giocatore):
-- `assets/giocatori/*.webp` + `index.json`: foto ufficiali PDC scontornate, già pronte;
+- `assets/giocatori/*.webp` + `index.json`: foto già pronte (PDC scontornate + qualificati dal wiki World of Darts, scontornate con rembg);
 - `/profile_pics` (admin, in privato): elenco dei giocatori del tabellone dell'evento, in ordine di cognome, con
   ✅/❌. Tocchi un nome e mandi la foto (meglio come file PNG trasparente); vince su quella del repository e si
   salva nel DB (tabella `player_photos`). Una foto con sfondo viene messa in un riquadro.
