@@ -5,7 +5,7 @@ import io
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from .scoring import NINE_DART_POINTS, SENSITIVO_POINTS
 
@@ -873,4 +873,83 @@ def vs_image(top: str, p1: tuple[str, str | None, bytes | None], p2: tuple[str, 
     return _png(img)
 
 
-__all__ = ["set_theme", "THEMES", "cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "vs_image", "chunks"]
+# ---------------------------------------------------------------- Pick your Premier League (immagine fissa, rossa)
+
+PREMIER_FRONT = (("peterwright", 120, 500), ("stephenbunting", 1160, 500), ("jonnyclayton", 300, 550),
+                 ("nathanaspinall", 980, 550), ("gerwynprice", 460, 600), ("gianvanveen", 820, 600),
+                 ("lukelittler", 640, 650))  # (foto, centro x, altezza): Littler al centro e davanti
+PREMIER_BACK = ("lukehumphries", "michaelvangerwen", "rosssmith", "jameswade", "joshrock", "ryansearle",
+                "chrisdobey", "garyanderson", "damonheta", "joecullen", "michaelsmith", "dannynoppert")
+
+
+@lru_cache(maxsize=1)
+def premier_image() -> bytes:
+    """Copertina rossa del topic "Pick your Premier League": giocatori davanti, altri sfumati dietro,
+    scritta grande e loghi PDC180 / DAZN180. Sempre rossa, qualunque sia il /tema."""
+    from .photos import DIR
+
+    w, h = 1280, 800
+    dark, red = (10, 4, 5), (235, 22, 15)
+
+    def pic(key: str, ph: int) -> Image.Image | None:
+        path = DIR / f"{key}.webp"
+        if not path.exists():
+            return None
+        im = Image.open(path).convert("RGBA")
+        im = im.crop(im.getchannel("A").getbbox())
+        return im.resize((max(1, int(im.width * ph / im.height)), ph), Image.LANCZOS)
+
+    img = Image.new("RGB", (w, h), dark)
+    glow = Image.new("RGB", (w // 4, h // 4), dark)
+    g = ImageDraw.Draw(glow)
+    g.ellipse((w / 8 - 180, -120, w / 8 + 180, 160), fill=(150, 10, 8))
+    g.ellipse((-80, 60, 120, 260), fill=(90, 6, 5))
+    g.ellipse((w / 4 - 120, 60, w / 4 + 80, 260), fill=(90, 6, 5))
+    glow = glow.filter(ImageFilter.GaussianBlur(28)).resize((w, h), Image.BILINEAR)
+    img = Image.blend(img, glow, 0.9)
+    rays = Image.new("L", (w, h), 0)
+    r = ImageDraw.Draw(rays)
+    for x0 in (-200, 150, 500, 780, 1130, 1480):  # fasci di luce dall'alto, come sul palco
+        top = w / 2 + (x0 - w / 2) * 0.15
+        r.polygon([(top, -10), (top + 30, -10), (x0 + 110, h), (x0 - 60, h)], fill=38)
+    rays = rays.filter(ImageFilter.GaussianBlur(18))
+    img = Image.composite(Image.new("RGB", (w, h), (255, 90, 80)), img, rays)
+
+    # gente di sfondo: altri giocatori in rosso scuro, un po' sfocati
+    back = [p for p in (pic(k, 470) for k in PREMIER_BACK) if p is not None]
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    for i, p in enumerate(back):
+        cx = int(60 + i * (w - 120) / max(1, len(back) - 1))
+        layer.paste(p, (cx - p.width // 2, 130), p)
+    tinted = ImageOps.colorize(ImageOps.grayscale(layer.convert("RGB")), black=(20, 2, 3), white=(190, 70, 60))
+    img.paste(tinted.filter(ImageFilter.GaussianBlur(2.5)), (0, 0),
+              layer.getchannel("A").point(lambda v: int(v * 0.75)))
+
+    base = h - 120
+    for key, cx, ph in PREMIER_FRONT:
+        p = pic(key, ph)
+        if p is None:
+            continue
+        shadow = p.getchannel("A").point(lambda v: int(v * 0.7)).filter(ImageFilter.GaussianBlur(10))
+        img.paste((0, 0, 0), (cx - p.width // 2 + 10, base - ph + 6), shadow)
+        img.paste(p, (cx - p.width // 2, base - ph), p)
+
+    img.paste(Image.new("RGB", (w, 260), dark), (0, h - 260), Image.linear_gradient("L").resize((w, 260)))
+    d = ImageDraw.Draw(img)
+    d.text((w / 2, h - 158), "PICK YOUR", font=_vs_font(64), fill=WHITE, anchor="mm", stroke_width=3,
+           stroke_fill=dark)
+    f2 = _shrink(d, "PREMIER LEAGUE", 120, w - 80, maker=_vs_font)
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).text((w / 2 + 6, h - 66), "PREMIER LEAGUE", font=f2, fill=(0, 0, 0, 220), anchor="mm")
+    shadow = shadow.filter(ImageFilter.GaussianBlur(7))
+    img.paste(shadow, (0, 0), shadow)
+    d.text((w / 2, h - 72), "PREMIER LEAGUE", font=f2, fill=red, anchor="mm", stroke_width=4, stroke_fill=WHITE)
+    d.rectangle((0, h - 8, w, h), fill=red)
+    for path, cx in ((LOGO, 95), (LOGOS["mondiale"], w - 95)):
+        logo = _logo_file(path, 160)
+        if logo is not None:
+            img.paste(logo, (cx - 80, 18), logo)
+    return _png(img)
+
+
+__all__ = ["set_theme", "THEMES", "cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "vs_image", "premier_image", "chunks"]

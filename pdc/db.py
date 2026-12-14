@@ -304,6 +304,35 @@ class DB:
     async def delete_setting(self, key: str) -> None:
         await self.pool.execute("DELETE FROM bot_settings WHERE key = $1", key)
 
+    # ---------- Pick your Premier League ----------
+    async def premier_picks(self, user_id: int) -> list[str]:
+        rows = await self.pool.fetch("SELECT player FROM premier_picks WHERE user_id = $1 ORDER BY created_at",
+                                     user_id)
+        return [r["player"] for r in rows]
+
+    async def toggle_premier_pick(self, user_id: int, player: str, max_picks: int) -> tuple[bool, list[str]]:
+        """Toglie il giocatore se c'è, altrimenti lo aggiunge (se non sono già max_picks).
+        Ritorna (fatto, scelte aggiornate): fatto=False = limite raggiunto."""
+        async with self.pool.acquire() as con, con.transaction():
+            await con.execute("SELECT pg_advisory_xact_lock(hashtext('premier_picks'), $1::int)",
+                              user_id % 2_000_000_000)
+            gone = await con.execute("DELETE FROM premier_picks WHERE user_id = $1 AND player = $2", user_id, player)
+            done = True
+            if gone == "DELETE 0":
+                n = await con.fetchval("SELECT count(*) FROM premier_picks WHERE user_id = $1", user_id)
+                if n >= max_picks:
+                    done = False
+                else:
+                    await con.execute("INSERT INTO premier_picks (user_id, player) VALUES ($1, $2)", user_id, player)
+            rows = await con.fetch("SELECT player FROM premier_picks WHERE user_id = $1 ORDER BY created_at", user_id)
+        return done, [r["player"] for r in rows]
+
+    async def premier_counts(self) -> tuple[int, list[tuple[str, int]]]:
+        """(quante persone hanno scelto almeno un giocatore, [(giocatore, voti)])."""
+        voters = await self.pool.fetchval("SELECT count(DISTINCT user_id) FROM premier_picks")
+        rows = await self.pool.fetch("SELECT player, count(*) AS n FROM premier_picks GROUP BY player")
+        return voters, [(r["player"], r["n"]) for r in rows]
+
     # ---------- foto giocatori ----------
 
     async def get_player_photo(self, name_key: str) -> bytes | None:
