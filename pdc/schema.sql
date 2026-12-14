@@ -26,6 +26,14 @@ CREATE TABLE IF NOT EXISTS about_me (
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- Pick your Premier League: i (massimo 10) giocatori scelti da ogni utente.
+CREATE TABLE IF NOT EXISTS premier_picks (
+    user_id     BIGINT NOT NULL REFERENCES users(user_id),
+    player      TEXT NOT NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, player)
+);
+
 -- Un evento raggruppa più sessioni (es. "Open di Natale 2026").
 CREATE TABLE IF NOT EXISTS events (
     id          SERIAL PRIMARY KEY,

@@ -19,7 +19,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, ocr, photos, scoring
+from . import bracket, images, livescore, ocr, photos, premier, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -545,6 +545,11 @@ HELP_ADMIN = (
     "/quantisiamo – post «Quanti siamo?» con il tasto che apre 3 domande in privato (regione, soft/steel, AVG). "
     "In privato mostra l'anteprima e chiede se mandarlo nel gruppo; nel gruppo lo pubblica subito\n"
     "/stats_chisiamo – in privato: percentuali delle risposte\n\n"
+    "<b>Pick your Premier League (admin)</b>\n"
+    "/pick_premier – nel gruppo, dentro il topic: immagine con il tasto «Fai le tue scelte» (10 giocatori dai "
+    "primi 60 del ranking, in privato) e sotto il messaggio con votanti e voti, che si aggiorna da solo. "
+    "In privato mostra l'anteprima\n"
+    "/pick_premier chiudi, /pick_premier apri – blocca o riapre le scelte\n\n"
     "<b>Classifiche (admin)</b>\n"
     "Ogni /ranking… lanciato da admin chiede: immagine sì/no, tag sì/no. In privato mostra "
     "l'anteprima e poi chiede se mandarla sul gruppo; nel gruppo la pubblica subito.\n\n"
@@ -589,6 +594,9 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             and is_admin(update, ctx)):
         ctx.args = [arg[3:]]
         await cmd_search_results(update, ctx)
+        return
+    if update.effective_chat.type == ChatType.PRIVATE and arg == premier.START:
+        await start_premier(update, ctx)
         return
     if update.effective_chat.type == ChatType.PRIVATE and arg == ABOUT_START:
         await start_about(update, ctx)
@@ -4667,6 +4675,170 @@ async def cmd_about_stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
     await reply(update, _about_stats_text(total, stats))
 
 
+# ---------------------------------------------------------------- Pick your Premier League
+
+PYP_BOARD = "pyp:board"    # "chat_id:message_id" del messaggio con i voti, nel topic
+PYP_CLOSED = "pyp:closed"  # presente = scelte chiuse
+PYP_DEBOUNCE = 3           # secondi: tante scelte di fila = un solo aggiornamento del messaggio nel topic
+
+
+def _premier_kb(ctx: ContextTypes.DEFAULT_TYPE) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton(premier.BUTTON, url=_deep_link(ctx, premier.START))]])
+
+
+async def _premier_board(ctx: ContextTypes.DEFAULT_TYPE) -> str:
+    d = db(ctx)
+    voters, counts = await d.premier_counts()
+    return premier.board_text(voters, counts, closed=bool(await d.get_setting(PYP_CLOSED)))
+
+
+async def _premier_refresh(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Aggiorna il messaggio con i voti nel topic (se è stato pubblicato)."""
+    where = await db(ctx).get_setting(PYP_BOARD)
+    if not where:
+        return
+    chat_id, _, msg_id = where.partition(":")
+    try:
+        await ctx.bot.edit_message_text(await _premier_board(ctx), chat_id=int(chat_id), message_id=int(msg_id),
+                                        parse_mode=ParseMode.HTML, reply_markup=_premier_kb(ctx))
+    except BadRequest as e:
+        if "not modified" not in str(e).lower():
+            log.warning("messaggio Pick your Premier League non aggiornato: %s", e)
+    except TelegramError as e:
+        log.warning("messaggio Pick your Premier League non aggiornato: %s", e)
+
+
+async def _premier_refresh_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    await _premier_refresh(ctx)
+
+
+async def _premier_refresh_soon(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Telegram limita le modifiche ai messaggi nei gruppi: le scelte fatte entro pochi secondi diventano
+    un solo aggiornamento. Senza job queue (test) aggiorna subito."""
+    jq = getattr(ctx, "job_queue", None)
+    if jq is None:
+        await _premier_refresh(ctx)
+        return
+    if not jq.get_jobs_by_name("pyp_board"):
+        jq.run_once(_premier_refresh_job, PYP_DEBOUNCE, name="pyp_board")
+
+
+async def start_premier(update: Update, ctx: ContextTypes.DEFAULT_TYPE, sort: str = "a") -> None:
+    """In privato: elenco dei giocatori a tasti, con le scelte già fatte."""
+    user = update.effective_user
+    await register_user(ctx, user)
+    picks = await db(ctx).premier_picks(user.id)
+    closed = bool(await db(ctx).get_setting(PYP_CLOSED))
+    await reply(update, premier.picker_text(picks, closed), reply_markup=premier.picker_kb(picks, sort))
+
+
+async def cmd_premier(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/pick_premier (admin) nel gruppo, dentro il topic: pubblica l'immagine con il tasto e sotto il messaggio
+    con i voti, che si aggiorna da solo. /pick_premier chiudi | apri: blocca o riapre le scelte.
+    In privato: chi non è admin fa le sue scelte; l'admin vede l'anteprima."""
+    chat = update.effective_chat
+    admin = is_admin(update, ctx)
+    arg = ctx.args[0].lower() if ctx.args else ""
+    if admin and arg in ("chiudi", "apri"):
+        if arg == "chiudi":
+            await db(ctx).set_setting(PYP_CLOSED, "1")
+        else:
+            await db(ctx).delete_setting(PYP_CLOSED)
+        await _premier_refresh(ctx)
+        text = ("🔒 Scelte di Pick your Premier League <b>chiuse</b>: nessuno può più cambiarle."
+                if arg == "chiudi" else "🔓 Scelte di Pick your Premier League <b>riaperte</b>.")
+        if chat.type != ChatType.PRIVATE:
+            try:
+                await update.effective_message.delete()
+            except TelegramError:
+                pass
+            try:
+                await ctx.bot.send_message(update.effective_user.id, text, parse_mode=ParseMode.HTML)
+            except (Forbidden, BadRequest):
+                await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, **here_kw(update))
+        else:
+            await reply(update, text)
+        return
+    if chat.type == ChatType.PRIVATE:
+        if not admin:
+            await start_premier(update, ctx)
+            return
+        await ctx.bot.send_photo(chat.id, images.premier_image(), caption=premier.CAPTION,
+                                 parse_mode=ParseMode.HTML, reply_markup=_premier_kb(ctx))
+        await reply(update, await _premier_board(ctx), reply_markup=_premier_kb(ctx))
+        await reply(update, "👆 Anteprima. Per pubblicarlo scrivi /pick_premier nel gruppo, <b>dentro il topic</b> "
+                            "«Pick your Premier League»: lì metto l'immagine e sotto il messaggio con i voti, "
+                            "che si aggiorna da solo.\n"
+                            "<code>/pick_premier chiudi</code> blocca le scelte, <code>/pick_premier apri</code> "
+                            "le riapre.")
+        return
+    if not admin:
+        return
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+    kw = here_kw(update)
+    try:
+        await ctx.bot.send_photo(chat.id, images.premier_image(), caption=premier.CAPTION,
+                                 parse_mode=ParseMode.HTML, reply_markup=_premier_kb(ctx), **kw)
+        board = await ctx.bot.send_message(chat.id, await _premier_board(ctx), parse_mode=ParseMode.HTML,
+                                           reply_markup=_premier_kb(ctx), **kw)
+    except TelegramError as e:
+        log.warning("Pick your Premier League non pubblicato: %s", e)
+        try:
+            await ctx.bot.send_message(update.effective_user.id, "⚠️ Non sono riuscito a pubblicare Pick your "
+                                       "Premier League." + send_error_hint(e), parse_mode=ParseMode.HTML)
+        except TelegramError:
+            pass
+        return
+    await db(ctx).set_setting(PYP_BOARD, f"{chat.id}:{board.message_id}")
+    try:
+        await ctx.bot.send_message(update.effective_user.id,
+                                   "✅ Pick your Premier League pubblicato. Il messaggio con i voti si aggiorna da "
+                                   "solo a ogni scelta (al massimo ogni pochi secondi).", parse_mode=ParseMode.HTML)
+    except TelegramError:
+        pass
+
+
+async def cb_premier(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """pyp:t:<giocatore>:<ordine> sceglie/toglie; pyp:o:<r|a> cambia ordine."""
+    q = update.callback_query
+    parts = q.data.split(":")
+    user = update.effective_user
+    d = db(ctx)
+    if parts[1] == "o" and len(parts) == 3:
+        await q.answer()
+        picks = await d.premier_picks(user.id)
+        closed = bool(await d.get_setting(PYP_CLOSED))
+        try:
+            await q.edit_message_text(premier.picker_text(picks, closed), parse_mode=ParseMode.HTML,
+                                      reply_markup=premier.picker_kb(picks, parts[2]))
+        except BadRequest:  # già in quell'ordine
+            pass
+        return
+    if parts[1] != "t" or len(parts) != 4 or parts[2] not in {k[:40] for k in premier.KEYS}:
+        await q.answer()
+        return
+    if await d.get_setting(PYP_CLOSED):
+        await q.answer("🔒 Le scelte sono chiuse: non si possono più cambiare.", show_alert=True)
+        return
+    name = next(n for k, n in premier.KEYS.items() if k[:40] == parts[2])
+    await register_user(ctx, user)
+    done, picks = await d.toggle_premier_pick(user.id, name, premier.MAX_PICKS)
+    if not done:
+        await q.answer(f"Hai già scelto {premier.MAX_PICKS} giocatori! Togline uno per sceglierne un altro.",
+                       show_alert=True)
+        return
+    await q.answer(("✅ " if name in picks else "❌ Tolto: ") + name + f" ({len(picks)}/{premier.MAX_PICKS})")
+    try:
+        await q.edit_message_text(premier.picker_text(picks), parse_mode=ParseMode.HTML,
+                                  reply_markup=premier.picker_kb(picks, parts[3]))
+    except TelegramError:
+        pass
+    await _premier_refresh_soon(ctx)
+
+
 # ---------------------------------------------------------------- registro membri
 
 async def on_group_message(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -4828,6 +5000,8 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_final_ranking, pattern=r"^fin:"))
     app.add_handler(CallbackQueryHandler(cb_matches_to_group, pattern=r"^ptg:"))
     app.add_handler(CallbackQueryHandler(cb_delete, pattern=r"^del[xsem]"))
+    app.add_handler(CommandHandler("pick_premier", cmd_premier))
+    app.add_handler(CallbackQueryHandler(cb_premier, pattern=r"^pyp:"))
     app.add_handler(CommandHandler("quantisiamo", cmd_about_post))
     app.add_handler(CommandHandler("chisiamo", start_about, filters=filters.ChatType.PRIVATE))
     app.add_handler(CommandHandler("stats_chisiamo", cmd_about_stats))
