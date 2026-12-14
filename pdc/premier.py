@@ -15,7 +15,7 @@ START = "pyp"  # deep link t.me/<bot>?start=pyp
 BUTTON = "🎯 Fai le tue scelte"
 COLS = 3
 
-# PDC Order of Merit al 29/11/2026 (Wikipedia), primi 60: (posizione, nome). Pari merito al 38° posto.
+# PDC Order of Merit al 29/11/2026 (Wikipedia), primi 60 (+ EXTRA sotto): (posizione, nome). Pari merito al 38° posto.
 RANKING: list[tuple[int, str]] = [
     (1, "Luke Littler"), (2, "Gian van Veen"), (3, "Gerwyn Price"), (4, "Luke Humphries"),
     (5, "Jonny Clayton"), (6, "Michael van Gerwen"), (7, "Ross Smith"), (8, "James Wade"),
@@ -33,8 +33,10 @@ RANKING: list[tuple[int, str]] = [
     (53, "Mensur Suljović"), (54, "Keane Barry"), (55, "Connor Scutt"), (56, "Alan Soutar"),
     (57, "Richard Veenstra"), (58, "Ritchie Edhouse"), (59, "Ian White"), (60, "Robert Owen"),
 ]
-NAMES = [n for _, n in RANKING]
-RANK = {n: r for r, n in RANKING}
+# Fuori dai primi 60 ma tra le opzioni (chiesti da Vittorio): in ordine ranking stanno in fondo, senza numero.
+EXTRA: list[str] = ["Beau Greaves"]
+NAMES = [n for _, n in RANKING] + EXTRA
+RANK = {n: r for r, n in RANKING} | {n: 900 + i for i, n in enumerate(EXTRA)}
 
 CAPTION = ("🏆 <b>PICK YOUR PREMIER LEAGUE</b>\n\n"
            f"Scegli i tuoi {MAX_PICKS} favoriti e pronostica chi andrà in Premier League.\n"
@@ -88,7 +90,7 @@ def picker_kb(picks: list[str], sort: str) -> InlineKeyboardMarkup:
     chosen = set(picks)
     btns = []
     for n in ordered(sort):
-        txt = (f"{RANK[n]}. " if sort == "r" else "") + label(n)
+        txt = (f"{RANK[n]}. " if sort == "r" and n not in EXTRA else "") + label(n)
         btns.append(InlineKeyboardButton(("✅ " if n in chosen else "") + txt,
                                          callback_data=f"pyp:t:{_key(n)[:40]}:{sort}"))
     rows = [btns[i:i + COLS] for i in range(0, len(btns), COLS)]
