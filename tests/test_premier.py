@@ -15,13 +15,14 @@ def buttons(markup):
 
 
 def test_lista_e_testi():
-    assert len(premier.RANKING) == 60 and len(set(premier.NAMES)) == 60 and len(premier.KEYS) == 60
+    assert len(premier.RANKING) == 60 and len(set(premier.NAMES)) == 61 and len(premier.KEYS) == 61
+    assert premier.ordered("r")[-1] == "Beau Greaves" and "Beau Greaves" in premier.ordered("a")
     assert premier.label("Ross Smith") == "R. Smith" and premier.label("Michael van Gerwen") == "van Gerwen"
     alpha = premier.ordered("a")
     assert alpha[0] == "Gary Anderson" and premier.ordered("r")[0] == "Luke Littler"
     kb = premier.picker_kb(["Luke Littler"], "r")
     b = buttons(kb)
-    assert len(b) == 62 and b[0].text == "✅ 1. Littler" and b[1].text == "2. van Veen"
+    assert len(b) == 63 and b[-3].text == "Greaves" and b[0].text == "✅ 1. Littler" and b[1].text == "2. van Veen"
     assert all(len(x.callback_data.encode()) <= 64 for x in b)
     assert "0/10" in premier.picker_text([])
     t = premier.board_text(4, [("Gian van Veen", 6), ("Luke Littler", 10), ("Luke Humphries", 6), ("Rob Cross", 1)])
