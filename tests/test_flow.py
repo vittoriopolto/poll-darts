@@ -31,6 +31,7 @@ class FakeBot:
 
     def __init__(self):
         self.calls = []
+        self.vs = []
         self.ids = itertools.count(1000)
         self.perms = ChatPermissions(can_send_messages=True, can_send_polls=True)
 
@@ -45,7 +46,12 @@ class FakeBot:
 
     async def send_photo(self, chat_id, photo, **kw):
         assert photo[:8] == b"\x89PNG\r\n\x1a\n"
-        self._log("photo", chat_id, **kw)
+        # immagine "A vs B" prima di ogni sondaggio: 1280x720 senza didascalia
+        vs = "caption" not in kw and photo[16:24] == (1280).to_bytes(4, "big") + (720).to_bytes(4, "big")
+        if vs:  # a parte, per non spostare gli indici delle altre chiamate
+            self.vs.append((chat_id, kw))
+        else:
+            self._log("photo", chat_id, **kw)
 
     async def send_media_group(self, chat_id, media, **kw):
         assert 2 <= len(media) <= 10 and all(m.media.input_file_content[:8] == b"\x89PNG\r\n\x1a\n" for m in media)
@@ -182,12 +188,13 @@ async def scenario():
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1"]))
     kinds = [c[0] for c in bot.calls]
     assert kinds == ["perms", "photo", "poll", "poll", "poll", "perms", "msg"], kinds
+    assert len(bot.vs) == 3  # un'immagine "A vs B" prima di ogni sondaggio
     assert bot.calls[0][1] == (GROUP, False) and bot.calls[5][1] == (GROUP, True)  # mute e smute
     polls = [c for c in bot.calls if c[0] == "poll"]
     assert all(p[2]["is_anonymous"] is False for p in polls)
     assert all("close_date" not in p[2] for p in polls)  # chiusura > 10 min: la gestisce il job
     assert polls[0][1][2] == ["Rossi", "Bianchi"]
-    assert polls[0][1][1] == "Rossi - Bianchi"                 # domanda: solo i due nomi
+    assert polls[0][1][1] == "🎯 Chi vince la partita?"        # domanda corta: i nomi sono nelle risposte
     photo = next(c for c in bot.calls if c[0] == "photo")
     assert "/ranking" not in photo[2]["caption"]               # niente comandi cliccabili
 
@@ -215,7 +222,7 @@ async def scenario():
     upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1", "mancanti"]))
     assert [c[0] for c in bot.calls[n:]] == ["poll", "msg"], bot.calls[n:]
-    assert bot.calls[n][1][1] == "Rossi - Bianchi"
+    assert bot.calls[n][1][1:3] == ("🎯 Chi vince la partita?", ["Rossi", "Bianchi"])
     assert "1/1 sondaggi mancanti" in bot.calls[n + 1][1][1]
     assert all(m.poll_id for m in await database.get_matches(1))
     # niente più da ripubblicare
@@ -1139,7 +1146,7 @@ async def scenario_winner():
     upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1"]))
     polls = [c for c in bot.calls if c[0] == "poll"]
-    assert polls[2][1][1] == f"🏆 VINCE L'EVENTO ({h.WINNER_POINTS} punti)"
+    assert polls[2][1][1] == "🏆 Chi vince l'evento?"
     assert polls[2][1][2] == ["Littler", "Humphries", "Van Gerwen", "Price"]
     wpoll = (await database.get_matches(1))[2].poll_id
 
@@ -1583,7 +1590,7 @@ async def scenario_extras():
     await h.cb_extras(upd, ctx)
     ms = await database.get_matches(sid)
     assert [m.label() for m in ms] == [
-        "Littler - Humphries", "🎯 Chiusura + alta: Littler - Humphries",
+        "Littler - Humphries", "🔝 Chiusura + alta: Littler - Humphries",
         "Price - Smith", "💯 +180: Price - Smith", h.WINNER_LABEL]
     assert [m.position for m in ms if not m.is_extra] == [1, 2, 3]
     assert ms[1].options == ["Littler", "Humphries", "Pareggio"]
@@ -1594,8 +1601,8 @@ async def scenario_extras():
     cover = [c for c in bot.calls if c[0] == "photo"][-1][2]["caption"]
     assert "+3 punti" in cover and "domanda extra <b>+1</b>" in cover and "9 Dart" in cover
     polls = [c[1][1:3] for c in bot.calls if c[0] == "poll"]
-    assert polls[1] == ("🎯 Chi fa la chiusura più alta? Littler - Humphries", ["Littler", "Humphries", "Pareggio"])
-    assert polls[3] == ("💯 Chi fa più 180? Price - Smith", ["Price", "Smith", "Pareggio"])
+    assert polls[1] == ("🔝 Chi fa la chiusura più alta?", ["Littler", "Humphries", "Pareggio"])
+    assert polls[3] == ("💯 Chi fa più 180?", ["Price", "Smith", "Pareggio"])
 
     # una volta lanciata, la domanda non si toglie
     upd, edits = make_cb(f"ex:t:{m1.id}:checkout")
@@ -1620,11 +1627,11 @@ async def scenario_extras():
     # Littler (3) + chiusura pari (1) + Littler vince l'evento (2); Price perde, 180 sbagliato
     assert rows[5].points == 3 + 1 + h.WINNER_POINTS
     line = h.match_line((await database.get_matches(sid))[1])
-    assert line == "🎯 Chiusura + alta: <b>Pareggio</b>"
+    assert line == "🔝 Chiusura + alta: <b>Pareggio</b>"
     assert h.match_line((await database.get_matches(sid))[3]) == "💯 +180: <b>Smith</b>"
     upd, rep = make_update()
     await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
-    assert ("✓ 1. <b>Littler</b> - Humphries\n      🎯 Chiusura + alta: <b>Pareggio</b>\n"
+    assert ("✓ 1. <b>Littler</b> - Humphries\n      🔝 Chiusura + alta: <b>Pareggio</b>\n"
             "✓ 2. Price - <b>Smith</b>\n      💯 +180: <b>Smith</b>\n✓ 3.") in rep[0]
 
     # eliminare la partita elimina anche la sua domanda extra e rinumera
@@ -1801,7 +1808,7 @@ async def scenario_edit_exclude():
     assert "1/1 pubblicati, 2 voti vecchi cancellati" in edits[0], edits
     new = bot.calls[n:]
     assert ("delete", (GROUP, m2.poll_message_id), {}) in new
-    assert [c[1][1:3] for c in new if c[0] == "poll"] == [("Price - Clayton", ["Price", "Clayton"])]
+    assert [c[1][1:3] for c in new if c[0] == "poll"] == [("🎯 Chi vince la partita?", ["Price", "Clayton"])]
     m2b = await database.get_match(m2.id)
     assert m2b.poll_id and m2b.poll_id != m2.poll_id and await database.match_votes(m2.id) == 0
     st, _ = await database.record_vote(m2.poll_id, 222, 1, datetime.now(timezone.utc))
@@ -1815,7 +1822,7 @@ async def scenario_edit_exclude():
     upd, edits = make_cb(f"mp:{m1.id}:yes")
     await h.cb_edit_match(upd, make_ctx(bot, cfg, database))
     assert "2/2 pubblicati, 4 voti vecchi cancellati" in edits[0], edits
-    assert [c[1][1] for c in bot.calls[n:] if c[0] == "poll"] == ["Littler - Van Gerwen", "💯 Chi fa più 180? Littler - Van Gerwen"]
+    assert [c[1][1] for c in bot.calls[n:] if c[0] == "poll"] == ["🎯 Chi vince la partita?", "💯 Chi fa più 180?"]
 
     # /escludi_partita: conferma, poi voti cancellati e sondaggio chiuso; la partita resta
     markups = []
@@ -2147,3 +2154,88 @@ async def scenario_add_vote():
 
 def test_add_vote():
     asyncio.run(scenario_add_vote())
+
+
+async def scenario_profile_pics():
+    import asyncpg
+    import io
+    from PIL import Image
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS player_photos, bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    ctx = make_ctx(bot, cfg, database)
+
+    # senza tabellone: niente elenco
+    markups = []
+    upd, rep = make_update(markups=markups)
+    await h.cmd_profile_pics(upd, ctx)
+    assert "/tabellone_imposta" in rep[0] and markups[0] is None
+
+    ev = await database.create_event("Mondiale test", ADMIN)
+    await database.save_bracket(ev, None, [[1, "Zeno Rossi", "ITA"], [None, "Anna Bianchi", "NED"],
+                                           [2, "Ugo Smith", "ENG"], [None, "Ivo Smith", "SCO"]])
+    upd, rep = make_update(markups=markups)
+    await h.cmd_profile_pics(upd, ctx)
+    assert "con foto: <b>0</b>" in rep[0] and "senza: <b>4</b>" in rep[0]
+    labels = [b.text for row in markups[-1].inline_keyboard for b in row]
+    assert labels == ["❌ Bianchi", "❌ Rossi", "❌ I. Smith", "❌ U. Smith"], labels  # per cognome
+
+    # tocco un giocatore -> chiede la foto
+    upd, _ = make_cb("pp:s:zenorossi")
+    await h.cb_profile_pics(upd, ctx)
+    assert "Carica foto di <b>Zeno Rossi</b>" in bot.calls[-1][1][1]
+
+    # mando la foto come file (PNG trasparente)
+    pic = Image.new("RGBA", (300, 400), (0, 0, 0, 0))
+    pic.paste((200, 30, 30, 255), (50, 20, 250, 400))
+    buf = io.BytesIO()
+    pic.save(buf, format="PNG")
+    data = buf.getvalue()
+
+    async def get_file():
+        async def download_as_bytearray():
+            return bytearray(data)
+        return NS(download_as_bytearray=download_as_bytearray)
+
+    upd, rep = make_update()
+    upd.effective_message.photo = None
+    upd.effective_message.document = NS(mime_type="image/png", get_file=get_file)
+    await h.on_photo(upd, ctx)
+    assert "Foto di <b>Zeno Rossi</b> salvata" in rep[0], rep
+    saved = await database.get_player_photo("zenorossi")
+    assert Image.open(io.BytesIO(saved)).size == (200, 380)  # ritagliata sulla parte non trasparente
+    assert "pic_for" not in ctx.user_data
+
+    upd, rep = make_update(markups=markups)
+    await h.cmd_profile_pics(upd, ctx)
+    assert "con foto: <b>1</b>" in rep[0]
+    assert "✅ Rossi" in [b.text for row in markups[-1].inline_keyboard for b in row]
+    # nella partita basta il cognome; Smith è di due giocatori -> nessuna foto
+    assert await h._player_photo(ctx, "Rossi") == saved
+    assert await h._player_photo(ctx, "Smith") is None
+
+    # immagine VS: bandiera dal tabellone, foto dal DB
+    s = await database.create_session("G1", datetime(2026, 12, 11, 20, 0, tzinfo=TZ), ADMIN,
+                                      [("Rossi", "Anna Bianchi")], ev)
+    m = (await database.get_matches(s))[0]
+    assert await h._vs_top(ctx, await database.get_session(s)) == "ven 11 dicembre"
+    await h._send_vs_image(ctx, GROUP, m, "ven 11 dicembre", {})
+    assert len(bot.vs) == 1
+
+    # tolgo la foto caricata
+    upd, _ = make_cb("pp:x:zenorossi")
+    await h.cb_profile_pics(upd, ctx)
+    assert "Tolta la foto" in bot.calls[-1][1][1]
+    assert await database.get_player_photo("zenorossi") is None
+
+    # una foto mandata senza aver scelto un giocatore torna all'OCR (qui: nessuna scelta in corso)
+    assert await h._save_profile_pic(upd, ctx) is False
+    await database.close()
+
+
+def test_profile_pics():
+    asyncio.run(scenario_profile_pics())

@@ -93,7 +93,7 @@ Ogni evento ha un regolamento (`/regole_evento [id] giornate|classico`). Gli eve
 
 **Domande extra**: prima di lanciare i sondaggi tocca ✏️ *Domande extra* (dopo `/crea_giornata`, sotto
 `/partite ID`, in `/giornate`, oppure `/extra ID`), scegli una partita e aggiungi 💯 +180, 📈 AVG + alto o
-🎯 Chiusura + alta (180 e chiusura hanno anche *Pareggio*). Ogni domanda diventa un sondaggio subito dopo la sua
+🔝 Chiusura + alta (180 e chiusura hanno anche *Pareggio*). Ogni domanda diventa un sondaggio subito dopo la sua
 partita e vale +1; il risultato si dà con lo stesso giro di `/risultati_giornata` (tasti dei giocatori e 🤝 Pareggio).
 Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/delete_match`).
 
@@ -114,6 +114,18 @@ verde/giallo come il tabellone del Mondiale; `/tema classico` torna al rosso/blu
 Nelle classifiche di fase ed evento l'immagine mostra le medaglie dei podi di giornata (dischetti oro/argento/bronzo
 col numero). Con le regole a giornate ci sono anche due colonne prima di PUNTI: sfera viola = bonus Sensitivo,
 bersaglio = bonus 9 Darter (puntino se zero), con la legenda in fondo.
+
+## Immagine "A vs B" e foto dei giocatori
+
+Al lancio, prima di ogni sondaggio "chi vince" il bot manda un'immagine semplice: giocatore A a sinistra, VS,
+giocatore B a destra, bandiere e nomi in basso, in alto data (senza ora) e nome della fase. Se la foto manca c'è
+una sagoma; se l'immagine non parte il sondaggio esce lo stesso.
+
+Le foto si abbinano per nome (basta anche il solo cognome, se è di un solo giocatore):
+- `assets/giocatori/*.webp` + `index.json`: foto ufficiali PDC scontornate, già pronte;
+- `/profile_pics` (admin, in privato): elenco dei giocatori del tabellone dell'evento, in ordine di cognome, con
+  ✅/❌. Tocchi un nome e mandi la foto (meglio come file PNG trasparente); vince su quella del repository e si
+  salva nel DB (tabella `player_photos`). Una foto con sfondo viene messa in un riquadro.
 
 ## Come funziona Telegram (cose importanti)
 

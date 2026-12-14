@@ -772,4 +772,101 @@ def about_image() -> bytes:
     return _png(img)
 
 
-__all__ = ["set_theme", "THEMES", "cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "chunks"]
+
+# ---------------------------------------------------------------- partita "A vs B" (prima di ogni sondaggio)
+
+FONT_VS = ASSETS / "fonts" / "Inter-BlackItalic.otf"
+
+
+def _vs_font(size: int) -> ImageFont.FreeTypeFont:
+    return ImageFont.truetype(str(FONT_VS if FONT_VS.exists() else FONT_TITLE), size)
+
+
+def _silhouette(h: int) -> Image.Image:
+    """Sagoma grigia al posto della foto che manca."""
+    w = int(h * 0.8)
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    col = (150, 160, 150, 170) if THEME == "mondiale" else (150, 150, 165, 170)
+    r = int(h * 0.17)
+    d.ellipse((w / 2 - r, h * 0.12, w / 2 + r, h * 0.12 + 2 * r), fill=col)
+    d.rounded_rectangle((w * 0.08, h * 0.52, w * 0.92, h * 1.2), radius=int(w * 0.3), fill=col)
+    return img
+
+
+def _player_pic(data: bytes | None, h: int, max_w: int) -> Image.Image:
+    """Foto scontornata ridimensionata; una foto con sfondo diventa un riquadro con angoli tondi."""
+    if not data:
+        return _silhouette(h)
+    try:
+        pic = Image.open(io.BytesIO(data)).convert("RGBA")
+    except Exception:  # noqa: BLE001
+        return _silhouette(h)
+    box = pic.getchannel("A").getbbox()
+    if not box:
+        return _silhouette(h)
+    pic = pic.crop(box)
+    cutout = pic.getchannel("A").getextrema()[0] < 250
+    if not cutout:  # foto normale: riquadro più piccolo, con bordo
+        side = int(h * 0.78)
+        pw, ph = pic.size
+        s = max(side / pw, side / ph)
+        pic = pic.resize((max(1, int(pw * s)), max(1, int(ph * s))), Image.LANCZOS)
+        left, top = (pic.width - side) // 2, max(0, (pic.height - side) // 4)
+        pic = pic.crop((left, top, left + side, top + side))
+        mask = Image.new("L", (side, side), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, side - 1, side - 1), radius=side // 10, fill=255)
+        pic.putalpha(mask)
+        framed = Image.new("RGBA", (side + 12, side + 12), (0, 0, 0, 0))
+        ImageDraw.Draw(framed).rounded_rectangle((0, 0, side + 11, side + 11), radius=side // 10 + 6, fill=RED + (255,))
+        framed.paste(pic, (6, 6), pic)
+        return framed
+    s = min(h / pic.height, max_w / pic.width)
+    return pic.resize((max(1, int(pic.width * s)), max(1, int(pic.height * s))), Image.LANCZOS)
+
+
+def vs_image(top: str, p1: tuple[str, str | None, bytes | None], p2: tuple[str, str | None, bytes | None]) -> bytes:
+    """Immagine semplice della partita: giocatore A a sinistra, VS, giocatore B a destra.
+
+    top = riga in alto (es. "VEN 11 DICEMBRE · 1° TURNO"); p1/p2 = (nome, codice nazione, foto o None)."""
+    w, h = 1280, 720
+    img = Image.new("RGB", (w, h), BG)
+    grad = Image.linear_gradient("L").rotate(90, expand=True).resize((w, h))
+    left, right = (Image.new("RGB", (w, h), GLOW1), Image.new("RGB", (w, h), GLOW2))
+    img = Image.composite(right, left, grad)
+    bar_h = 84
+    for (name, nat, data), cx in ((p1, 300), (p2, w - 300)):
+        pic = _player_pic(data, 520, 540)
+        y = h - bar_h - pic.height if pic.height >= 500 else (h - bar_h - pic.height) // 2 + 40
+        img.paste(pic, (cx - pic.width // 2, y), pic)
+    d = ImageDraw.Draw(img)
+    d.rectangle((0, h - bar_h, w, h), fill=BG)
+    d.rectangle((0, h - bar_h - 4, w, h - bar_h), fill=RED)
+    for (name, nat, _), cx in ((p1, 300), (p2, w - 300)):
+        fw, fh = 52, 36
+        f = _vs_font(46)
+        t = name.upper()
+        while f.size > 24 and d.textlength(t, font=f) > 560 - fw - 16:
+            f = _vs_font(f.size - 2)
+        tw = d.textlength(t, font=f)
+        tot = (fw + 16 + tw) if nat else tw
+        x0 = cx - tot / 2
+        if nat:
+            small = Image.new("RGB", (26, 18))
+            _flag(ImageDraw.Draw(small), 0, 0, nat)  # le bandiere sono disegnate a 26x18
+            img.paste(small.resize((fw, fh), Image.LANCZOS), (int(x0), h - bar_h // 2 - fh // 2))
+            x0 += fw + 16
+        d.text((x0, h - bar_h // 2), t, font=f, fill=WHITE, anchor="lm")
+    if top:
+        ft = _shrink(d, top.upper(), 34, w - 120, min_size=20)
+        d.text((w // 2, 52), top.upper(), font=ft, fill=WHITE, anchor="mm")
+    fv = _vs_font(190)
+    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(shadow).text((w // 2 + 6, h // 2 + 6), "VS", font=fv, fill=(0, 0, 0, 200), anchor="mm")
+    shadow = shadow.filter(ImageFilter.GaussianBlur(8))
+    img.paste(shadow, (0, 0), shadow)
+    d.text((w // 2, h // 2), "VS", font=fv, fill=RED, anchor="mm", stroke_width=4, stroke_fill=BG)
+    return _png(img)
+
+
+__all__ = ["set_theme", "THEMES", "cover_image", "ranking_image", "podium_image", "feedback_image", "bracket_image", "about_image", "vs_image", "chunks"]
