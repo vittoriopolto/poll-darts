@@ -483,7 +483,7 @@ HELP_ADMIN = (
     "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
     "/eventi – elenco eventi\n"
     "/extra <i>id</i> – in privato: tocca una partita e aggiungi le domande extra 💯 +180, 📈 AVG + alto, "
-    "🎯 Chiusura + alta (+1 punto; 180 e chiusura con Pareggio). C'è anche il tasto dopo /crea_giornata e in /partite\n"
+    "🔝 Chiusura + alta (+1 punto; 180 e chiusura con Pareggio). C'è anche il tasto dopo /crea_giornata e in /partite\n"
     "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
     "senza nome elenca le fasi\n"
     "/giornata_fase <i>id_giornata</i> [<i>id_fase</i>|nessuna] – sposta una giornata in un'altra fase "
@@ -2032,12 +2032,13 @@ async def _close_session(ctx: ContextTypes.DEFAULT_TYPE, s: Session, manual: boo
 
 
 def _poll_question(m: Match) -> str:
+    """Domanda corta: i nomi sono già nell'immagine VS sopra e nelle risposte."""
     if m.is_extra:
         q = EXTRA_KINDS[m.kind][2] if m.kind in EXTRA_KINDS else m.player1
-        return f"{EXTRA_KINDS.get(m.kind, ('❓',))[0]} {q} {m.options[0]} - {m.options[1]}"
+        return f"{EXTRA_KINDS.get(m.kind, ('❓',))[0]} {q}"
     if m.options:
-        return f"{WINNER_LABEL} ({WINNER_POINTS} punti)"
-    return f"{m.player1} - {m.player2}"
+        return "🏆 Chi vince l'evento?"
+    return "🎯 Chi vince la partita?"
 
 
 # ---------------------------------------------------------------- domande extra (+180, AVG, chiusura)

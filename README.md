@@ -93,7 +93,7 @@ Ogni evento ha un regolamento (`/regole_evento [id] giornate|classico`). Gli eve
 
 **Domande extra**: prima di lanciare i sondaggi tocca ✏️ *Domande extra* (dopo `/crea_giornata`, sotto
 `/partite ID`, in `/giornate`, oppure `/extra ID`), scegli una partita e aggiungi 💯 +180, 📈 AVG + alto o
-🎯 Chiusura + alta (180 e chiusura hanno anche *Pareggio*). Ogni domanda diventa un sondaggio subito dopo la sua
+🔝 Chiusura + alta (180 e chiusura hanno anche *Pareggio*). Ogni domanda diventa un sondaggio subito dopo la sua
 partita e vale +1; il risultato si dà con lo stesso giro di `/risultati_giornata` (tasti dei giocatori e 🤝 Pareggio).
 Una volta pubblicato il sondaggio non si toglie più dal menu (si elimina con `/delete_match`).
 

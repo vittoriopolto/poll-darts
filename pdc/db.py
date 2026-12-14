@@ -26,7 +26,7 @@ _MATCH_COLS = ("id, session_id, position, player1, player2, poll_id, poll_messag
 EXTRA_KINDS: dict[str, tuple[str, str, str, bool]] = {
     "180": ("💯", "+180", "Chi fa più 180?", True),
     "avg": ("📈", "AVG + alto", "Chi ha l'AVG più alto?", False),
-    "checkout": ("🎯", "Chiusura + alta", "Chi fa la chiusura più alta?", True),
+    "checkout": ("🔝", "Chiusura + alta", "Chi fa la chiusura più alta?", True),
 }
 DRAW_LABEL = "Pareggio"
 

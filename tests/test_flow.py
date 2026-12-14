@@ -194,7 +194,7 @@ async def scenario():
     assert all(p[2]["is_anonymous"] is False for p in polls)
     assert all("close_date" not in p[2] for p in polls)  # chiusura > 10 min: la gestisce il job
     assert polls[0][1][2] == ["Rossi", "Bianchi"]
-    assert polls[0][1][1] == "Rossi - Bianchi"                 # domanda: solo i due nomi
+    assert polls[0][1][1] == "🎯 Chi vince la partita?"        # domanda corta: i nomi sono nelle risposte
     photo = next(c for c in bot.calls if c[0] == "photo")
     assert "/ranking" not in photo[2]["caption"]               # niente comandi cliccabili
 
@@ -222,7 +222,7 @@ async def scenario():
     upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1", "mancanti"]))
     assert [c[0] for c in bot.calls[n:]] == ["poll", "msg"], bot.calls[n:]
-    assert bot.calls[n][1][1] == "Rossi - Bianchi"
+    assert bot.calls[n][1][1:3] == ("🎯 Chi vince la partita?", ["Rossi", "Bianchi"])
     assert "1/1 sondaggi mancanti" in bot.calls[n + 1][1][1]
     assert all(m.poll_id for m in await database.get_matches(1))
     # niente più da ripubblicare
@@ -1146,7 +1146,7 @@ async def scenario_winner():
     upd, rep = make_update(chat_id=GROUP, chat_type="supergroup")
     await h.cmd_launch(upd, make_ctx(bot, cfg, database, ["1"]))
     polls = [c for c in bot.calls if c[0] == "poll"]
-    assert polls[2][1][1] == f"🏆 VINCE L'EVENTO ({h.WINNER_POINTS} punti)"
+    assert polls[2][1][1] == "🏆 Chi vince l'evento?"
     assert polls[2][1][2] == ["Littler", "Humphries", "Van Gerwen", "Price"]
     wpoll = (await database.get_matches(1))[2].poll_id
 
@@ -1590,7 +1590,7 @@ async def scenario_extras():
     await h.cb_extras(upd, ctx)
     ms = await database.get_matches(sid)
     assert [m.label() for m in ms] == [
-        "Littler - Humphries", "🎯 Chiusura + alta: Littler - Humphries",
+        "Littler - Humphries", "🔝 Chiusura + alta: Littler - Humphries",
         "Price - Smith", "💯 +180: Price - Smith", h.WINNER_LABEL]
     assert [m.position for m in ms if not m.is_extra] == [1, 2, 3]
     assert ms[1].options == ["Littler", "Humphries", "Pareggio"]
@@ -1601,8 +1601,8 @@ async def scenario_extras():
     cover = [c for c in bot.calls if c[0] == "photo"][-1][2]["caption"]
     assert "+3 punti" in cover and "domanda extra <b>+1</b>" in cover and "9 Dart" in cover
     polls = [c[1][1:3] for c in bot.calls if c[0] == "poll"]
-    assert polls[1] == ("🎯 Chi fa la chiusura più alta? Littler - Humphries", ["Littler", "Humphries", "Pareggio"])
-    assert polls[3] == ("💯 Chi fa più 180? Price - Smith", ["Price", "Smith", "Pareggio"])
+    assert polls[1] == ("🔝 Chi fa la chiusura più alta?", ["Littler", "Humphries", "Pareggio"])
+    assert polls[3] == ("💯 Chi fa più 180?", ["Price", "Smith", "Pareggio"])
 
     # una volta lanciata, la domanda non si toglie
     upd, edits = make_cb(f"ex:t:{m1.id}:checkout")
@@ -1627,11 +1627,11 @@ async def scenario_extras():
     # Littler (3) + chiusura pari (1) + Littler vince l'evento (2); Price perde, 180 sbagliato
     assert rows[5].points == 3 + 1 + h.WINNER_POINTS
     line = h.match_line((await database.get_matches(sid))[1])
-    assert line == "🎯 Chiusura + alta: <b>Pareggio</b>"
+    assert line == "🔝 Chiusura + alta: <b>Pareggio</b>"
     assert h.match_line((await database.get_matches(sid))[3]) == "💯 +180: <b>Smith</b>"
     upd, rep = make_update()
     await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
-    assert ("✓ 1. <b>Littler</b> - Humphries\n      🎯 Chiusura + alta: <b>Pareggio</b>\n"
+    assert ("✓ 1. <b>Littler</b> - Humphries\n      🔝 Chiusura + alta: <b>Pareggio</b>\n"
             "✓ 2. Price - <b>Smith</b>\n      💯 +180: <b>Smith</b>\n✓ 3.") in rep[0]
 
     # eliminare la partita elimina anche la sua domanda extra e rinumera
@@ -1808,7 +1808,7 @@ async def scenario_edit_exclude():
     assert "1/1 pubblicati, 2 voti vecchi cancellati" in edits[0], edits
     new = bot.calls[n:]
     assert ("delete", (GROUP, m2.poll_message_id), {}) in new
-    assert [c[1][1:3] for c in new if c[0] == "poll"] == [("Price - Clayton", ["Price", "Clayton"])]
+    assert [c[1][1:3] for c in new if c[0] == "poll"] == [("🎯 Chi vince la partita?", ["Price", "Clayton"])]
     m2b = await database.get_match(m2.id)
     assert m2b.poll_id and m2b.poll_id != m2.poll_id and await database.match_votes(m2.id) == 0
     st, _ = await database.record_vote(m2.poll_id, 222, 1, datetime.now(timezone.utc))
@@ -1822,7 +1822,7 @@ async def scenario_edit_exclude():
     upd, edits = make_cb(f"mp:{m1.id}:yes")
     await h.cb_edit_match(upd, make_ctx(bot, cfg, database))
     assert "2/2 pubblicati, 4 voti vecchi cancellati" in edits[0], edits
-    assert [c[1][1] for c in bot.calls[n:] if c[0] == "poll"] == ["Littler - Van Gerwen", "💯 Chi fa più 180? Littler - Van Gerwen"]
+    assert [c[1][1] for c in bot.calls[n:] if c[0] == "poll"] == ["🎯 Chi vince la partita?", "💯 Chi fa più 180?"]
 
     # /escludi_partita: conferma, poi voti cancellati e sondaggio chiuso; la partita resta
     markups = []
