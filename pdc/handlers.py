@@ -3,11 +3,13 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import io
 import json
 import re
 import logging
 import time
 import warnings
+import zipfile
 from datetime import datetime, timedelta, timezone
 from html import escape
 
@@ -2835,6 +2837,27 @@ async def cmd_profile_pics(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
     await reply(update, text, reply_markup=kb)
 
 
+async def cmd_download_pics(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tutte le foto dei giocatori in uno zip: caricate/ = quelle mandate con /profile_pics, repository/ = le altre."""
+    if not is_admin(update, ctx):
+        return
+    uploaded = await db(ctx).player_photo_names()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:  # i webp sono già compressi
+        for key in sorted(uploaded):
+            data = await db(ctx).get_player_photo(key)
+            if data:
+                z.writestr(f"caricate/{key}.webp", data)
+        for key in sorted(photos.bundled()):
+            if key not in uploaded and (data := photos.bundled_bytes(key)):
+                z.writestr(f"repository/{key}.webp", data)
+        names = {**photos.bundled(), **uploaded}
+        z.writestr("nomi.json", json.dumps(dict(sorted(names.items())), ensure_ascii=False, indent=1))
+    await ctx.bot.send_document(
+        update.effective_chat.id, buf.getvalue(), filename="foto-giocatori.zip",
+        caption=f"📦 {len(names)} foto: {len(uploaded)} caricate da te, {len(names) - len(uploaded)} del repository.")
+
+
 async def cb_profile_pics(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     if not is_admin(update, ctx):
@@ -4942,6 +4965,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("tema", cmd_theme))
     app.add_handler(CommandHandler("profile_pics", cmd_profile_pics, filters=private))
     app.add_handler(CallbackQueryHandler(cb_profile_pics, pattern=r"^pp:[lsx]:"))
+    app.add_handler(CommandHandler("scarica_foto", cmd_download_pics, filters=private))
     app.add_handler(CommandHandler(["impostazioni", "settings"], cmd_settings))
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^(tag|ntf):(on|off)$"))
     app.add_handler(CommandHandler("notifica", cmd_notify))
@@ -5027,6 +5051,7 @@ BOT_COMMANDS_PRIVATE = [
     ("giornata_fase", "Sposta giornata di fase: /giornata_fase id"),
     ("tema", "Colori immagini: /tema mondiale|classico"),
     ("profile_pics", "Foto dei giocatori per l'immagine VS"),
+    ("scarica_foto", "Tutte le foto dei giocatori in uno zip"),
     ("regole_evento", "Regolamento punti: /regole_evento id giornate|classico"),
     ("nine_dart", "Soglia bonus 9 Dart: /nine_dart id_giornata N"),
     ("stats", "Statistiche: sondaggi, votanti, giornate pronte"),

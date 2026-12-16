@@ -126,6 +126,8 @@ Le foto si abbinano per nome (basta anche il solo cognome, se è di un solo gioc
 - `/profile_pics` (admin, in privato): elenco dei giocatori del tabellone dell'evento, in ordine di cognome, con
   ✅/❌. Tocchi un nome e mandi la foto (meglio come file PNG trasparente); vince su quella del repository e si
   salva nel DB (tabella `player_photos`). Una foto con sfondo viene messa in un riquadro.
+- `/scarica_foto` (admin, in privato): tutte le foto in uno zip (`caricate/` = quelle del DB, `repository/` = le altre,
+  `nomi.json` = name_key -> nome).
 
 ## Come funziona Telegram (cose importanti)
 

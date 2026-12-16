@@ -53,6 +53,9 @@ class FakeBot:
         else:
             self._log("photo", chat_id, **kw)
 
+    async def send_document(self, chat_id, document, **kw):
+        self._log("document", chat_id, document, **kw)
+
     async def send_media_group(self, chat_id, media, **kw):
         assert 2 <= len(media) <= 10 and all(m.media.input_file_content[:8] == b"\x89PNG\r\n\x1a\n" for m in media)
         self._log("album", chat_id, [m.caption for m in media])
@@ -2225,6 +2228,17 @@ async def scenario_profile_pics():
     assert await h._vs_top(ctx, await database.get_session(s)) == "ven 11 dicembre"
     await h._send_vs_image(ctx, GROUP, m, "ven 11 dicembre", {})
     assert len(bot.vs) == 1
+
+    # zip con tutte le foto: la caricata in caricate/, le altre del repository
+    import zipfile
+    upd, _ = make_update()
+    await h.cmd_download_pics(upd, ctx)
+    name, (chat, doc), kw = bot.calls[-1]
+    assert name == "document" and kw["filename"] == "foto-giocatori.zip"
+    z = zipfile.ZipFile(io.BytesIO(doc))
+    assert z.read("caricate/zenorossi.webp") == saved
+    assert len([n for n in z.namelist() if n.startswith("repository/")]) == len(h.photos.bundled())
+    assert "1 caricate da te" in kw["caption"]
 
     # tolgo la foto caricata
     upd, _ = make_cb("pp:x:zenorossi")
