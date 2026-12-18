@@ -33,6 +33,7 @@ class FakeBot:
         self.calls = []
         self.vs = []
         self.ids = itertools.count(1000)
+        self.photo_ids = itertools.count(500)  # a parte, per non spostare gli id dei sondaggi
         self.perms = ChatPermissions(can_send_messages=True, can_send_polls=True)
 
     def _log(self, name, *a, **kw):
@@ -52,6 +53,7 @@ class FakeBot:
             self.vs.append((chat_id, kw))
         else:
             self._log("photo", chat_id, **kw)
+        return NS(message_id=next(self.photo_ids))
 
     async def send_document(self, chat_id, document, **kw):
         self._log("document", chat_id, document, **kw)
@@ -1494,6 +1496,39 @@ async def scenario_phases():
     await h.cmd_ranking_event(upd, make_ctx(bot, cfg, database, ["txt"]))
     text = bot.calls[-1][1][1]
     assert "@user1 – <b>6</b> - 🥇2" in text and "@user2 – <b>3</b> - 🥇1" in text
+
+    # Ranking WDC: /topic_ranking_wdc nel topic; ogni classifica di fase mandata nel gruppo rimpiazza
+    # la classifica generale (evento) in quel topic: cancella la vecchia, manda la nuova con immagine e senza tag
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup")
+    upd.effective_message.is_topic_message, upd.effective_message.message_thread_id = True, 77
+    await h.cmd_wdc_topic(upd, make_ctx(bot, cfg, database))
+    assert await database.get_setting(f"wdc_topic:{GROUP}") == "77"
+    ctx = make_ctx(bot, cfg, database)
+    sent_ids = []
+    for round_ in range(2):
+        bot.calls.clear()
+        upd, edits = make_cb(f"rk:f:{f1}:1:1", chat_id=GROUP, chat_type="supergroup")
+        await h.cb_ranking(upd, ctx)
+        kinds = [(c[0], c[2].get("message_thread_id")) for c in bot.calls if c[0] != "delete"]
+        assert kinds == [("photo", None), ("msg", None), ("photo", 77), ("msg", 77)], kinds
+        assert "Classifica fase" in bot.calls[0][2]["caption"] and "Classifica evento" in bot.calls[-2][2]["caption"]
+        assert "@user1" in bot.calls[1][1][1] and "@" not in bot.calls[-1][1][1]  # generale senza tag
+        assert [c[1][1] for c in bot.calls if c[0] == "delete"] == sent_ids
+        sent_ids = [int(x) for x in (await database.get_setting(f"wdc_msgs:{GROUP}")).split(",")]
+        assert len(sent_ids) == 2
+    # /ranking_evento dall'admin va nel topic WDC e rimpiazza anch'essa
+    bot.calls.clear()
+    upd, edits = make_cb("rk:e:%d:0:0" % eid, chat_id=GROUP, chat_type="supergroup")
+    await h.cb_ranking(upd, ctx)
+    assert [c[1][1] for c in bot.calls if c[0] == "delete"] == sent_ids
+    assert [(c[0], c[2].get("message_thread_id")) for c in bot.calls if c[0] != "delete"] == [("msg", 77)]
+    # senza topic WDC la classifica di fase non tocca la generale
+    upd, _ = make_update(chat_id=GROUP, chat_type="supergroup", text="/topic_ranking_wdc no")
+    await h.cmd_wdc_topic(upd, make_ctx(bot, cfg, database, ["no"]))
+    bot.calls.clear()
+    upd, edits = make_cb(f"rk:f:{f1}:0:0", chat_id=GROUP, chat_type="supergroup")
+    await h.cb_ranking(upd, ctx)
+    assert [c[0] for c in bot.calls] == ["msg"] and "Classifica fase" in bot.calls[0][1][1]
 
     # /fase senza nome: elenco; /giornata_fase sposta G3 nella fase 1
     upd, rep = make_update()

@@ -118,6 +118,22 @@ async def ranking_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dic
     return await game_kw(ctx, chat_id)
 
 
+def _wdc_topic_key(chat_id: int) -> str:
+    return f"wdc_topic:{chat_id}"
+
+
+def _wdc_msgs_key(chat_id: int) -> str:
+    return f"wdc_msgs:{chat_id}"
+
+
+async def wdc_topic(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> int | None:
+    """Topic "Ranking WDC" (/topic_ranking_wdc) dove sta la classifica generale dell'evento, None se non c'è."""
+    if chat_id is None or chat_id > 0:
+        return None
+    value = await db(ctx).get_setting(_wdc_topic_key(chat_id))
+    return int(value) if value and value.isdigit() else None
+
+
 async def game_kw(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int | None) -> dict:
     """Argomenti extra per mandare un contenuto del gioco nel topic sondaggi (vuoti se non c'è)."""
     tid = await poll_topic(ctx, chat_id)
@@ -1802,6 +1818,17 @@ async def cmd_ranking_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> N
         off_text="da ora classifiche e podio vanno nel topic sondaggi (o nel generale se non c'è).")
 
 
+async def cmd_wdc_topic(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/topic_ranking_wdc (admin, nel gruppo con i topic): la classifica generale dell'evento va nel topic in cui
+    è scritto e viene rimpiazzata (vecchio messaggio cancellato) a ogni /ranking_fase mandata nel gruppo."""
+    await _topic_command(
+        update, ctx, cmd="topic_ranking_wdc", key=_wdc_topic_key(update.effective_chat.id), label="Ranking WDC",
+        what="la <b>classifica generale</b> dell'evento (/ranking_evento)",
+        off_text="da ora la classifica generale va nel topic ranking come le altre e non si aggiorna più da sola.",
+        set_extra="Ogni volta che mandi nel gruppo la classifica di fase, qui cancello la classifica generale "
+                  "precedente e mando quella nuova (con immagine, senza tag).\n")
+
+
 # ---------------------------------------------------------------- step 2: /lancia_sondaggi
 
 async def cmd_launch(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -3442,8 +3469,9 @@ def extras_line(medals: list[int] | None, sensitivo: int = 0, nine_dart: int = 0
 
 async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session: Session | None = None,
                        event: Event | None = None, phase: Phase | None = None, scope_chat: int | None = None,
-                       text_only: bool = False, tag: bool = True, thread_id: int | None = None) -> None:
+                       text_only: bool = False, tag: bool = True, thread_id: int | None = None) -> list[int]:
     """thread_id: topic del gruppo in cui mandarla (None = generale o chat senza topic).
+    Ritorna gli id dei messaggi mandati (per cancellarli quando la classifica viene rimpiazzata).
 
     tag=False: nomi senza @ (nessuna notifica), per le versioni _txt dei comandi.
 
@@ -3486,6 +3514,10 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
     footer = f"Aggiornata {datetime.now(c.tz):%d/%m %H:%M}"
     head = f"🏆 <b>{escape(title)}</b>\n{escape(subtitle)}\n" + ("🧙‍♂️ Sensitivo · 🎯 9 Darter\n" if bonus else "") + "\n"
     topic = {"message_thread_id": thread_id} if thread_id else {}
+    sent: list[int] = []
+
+    def keep(*msgs) -> None:
+        sent.extend(m.message_id for m in msgs if getattr(m, "message_id", None))
 
     async def send_text(intro: str = head) -> None:
         # fase ed evento: riga corta "1. Nome – 27 - 🥇1 · 🎯1"; giornata e globale con (giuste/votate, %)
@@ -3495,14 +3527,14 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         chunk = intro
         for line in lines:  # i messaggi Telegram hanno un limite di 4096 caratteri
             if chunk and len(chunk) + len(line) > 3900:
-                await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic)
+                keep(await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic))
                 chunk = ""
             chunk += line + "\n"
-        await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic)
+        keep(await ctx.bot.send_message(chat_id, chunk, parse_mode=ParseMode.HTML, **topic))
 
     if text_only:
         await send_text()
-        return
+        return sent
     # Le immagini vanno insieme (album) con didascalia solo l'intro; poi un messaggio con la classifica intera.
     intro = head.rstrip()
     try:
@@ -3510,17 +3542,43 @@ async def send_ranking(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, *, session:
         pngs = [images.ranking_image(title if len(pages) == 1 else f"{title} ({i + 1}/{len(pages)})",
                                      subtitle, page, footer, bonus=bonus) for i, page in enumerate(pages)]
         if len(pngs) == 1:
-            await ctx.bot.send_photo(chat_id, pngs[0], caption=intro, parse_mode=ParseMode.HTML, **topic)
+            keep(await ctx.bot.send_photo(chat_id, pngs[0], caption=intro, parse_mode=ParseMode.HTML, **topic))
         else:
             for start in range(0, len(pngs), 10):  # un album Telegram contiene al massimo 10 foto
-                await ctx.bot.send_media_group(chat_id, [
+                keep(*(await ctx.bot.send_media_group(chat_id, [
                     InputMediaPhoto(png, caption=intro if start + j == 0 else None, parse_mode=ParseMode.HTML)
-                    for j, png in enumerate(pngs[start:start + 10])], **topic)
+                    for j, png in enumerate(pngs[start:start + 10])], **topic) or ()))
     except TelegramError:
         log.exception("invio immagine classifica fallito, ripiego sul testo")
         await send_text()
-        return
+        return sent
     await send_text("")
+    return sent
+
+
+async def replace_general_ranking(ctx: ContextTypes.DEFAULT_TYPE, group: int, event: Event, *,
+                                  text_only: bool = False, tag: bool = False) -> str | None:
+    """Topic Ranking WDC: cancella la classifica generale (evento) mandata l'ultima volta e manda quella nuova.
+    Ritorna None se il topic non è impostato, altrimenti una riga per l'admin."""
+    tid = await wdc_topic(ctx, group)
+    if tid is None:
+        return None
+    d = db(ctx)
+    old = [int(x) for x in ((await d.get_setting(_wdc_msgs_key(group))) or "").split(",") if x.isdigit()]
+    not_deleted = 0
+    for mid in old:
+        try:
+            await ctx.bot.delete_message(group, mid)
+        except TelegramError as e:  # già cancellato a mano, oppure manca il permesso "Elimina messaggi"
+            log.warning("classifica generale %s/%s non cancellata: %s", group, mid, e)
+            not_deleted += 1
+    ids = await send_ranking(ctx, group, event=event, text_only=text_only, tag=tag, thread_id=tid)
+    await d.set_setting(_wdc_msgs_key(group), ",".join(map(str, ids)))
+    note = "🔄 Classifica generale aggiornata nel topic Ranking WDC."
+    if not_deleted:
+        note += (f"\n⚠️ {not_deleted} messaggi della classifica precedente non cancellati (già tolti a mano, "
+                 "oppure al bot manca il permesso «Elimina messaggi»).")
+    return note
 
 
 def _is_txt_command(update: Update) -> bool:
@@ -3576,6 +3634,29 @@ async def _ranking_group(ctx: ContextTypes.DEFAULT_TYPE, target: dict) -> int | 
     return (s.chat_id if s else None) or await db(ctx).last_group_chat()
 
 
+async def _publish_ranking(ctx: ContextTypes.DEFAULT_TYPE, group: int, kind: str, opts: dict,
+                           scope_chat: int | None = None) -> str | None:
+    """Pubblica nel gruppo la classifica scelta dall'admin.
+    Evento, con il topic Ranking WDC impostato: rimpiazza la classifica generale in quel topic.
+    Fase: dopo la classifica di fase rimpiazza da sola la classifica generale (immagini, niente tag).
+    Ritorna una riga per l'admin sulla classifica generale (None se non c'entra)."""
+    if kind == "e":
+        note = await replace_general_ranking(ctx, group, opts["event"], text_only=opts["text_only"], tag=opts["tag"])
+        if note is not None:
+            return note
+    await send_ranking(ctx, group, scope_chat=scope_chat,
+                       thread_id=(await ranking_kw(ctx, group)).get("message_thread_id"), **opts)
+    if kind == "f":
+        ev = await db(ctx).get_event(opts["phase"].event_id)
+        if ev:
+            try:
+                return await replace_general_ranking(ctx, group, ev)
+            except TelegramError as e:
+                log.warning("classifica generale non aggiornata nel gruppo %s: %s", group, e)
+                return "⚠️ Classifica generale non aggiornata nel topic Ranking WDC." + send_error_hint(e)
+    return None
+
+
 async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     q = update.callback_query
     if not is_admin(update, ctx):
@@ -3609,8 +3690,7 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             await q.message.delete()
         except (TelegramError, AttributeError):
             await q.edit_message_text("📣 Classifica pubblicata.")
-        await send_ranking(ctx, chat_id, scope_chat=chat_id if kind == "g" else None,
-                           thread_id=(await ranking_kw(ctx, chat_id)).get("message_thread_id"), **opts)
+        await _publish_ranking(ctx, chat_id, kind, opts, scope_chat=chat_id if kind == "g" else None)
         return
     group = await _ranking_group(ctx, target)
     if go:
@@ -3619,12 +3699,12 @@ async def cb_ranking(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             return
         await q.answer("Mando…")
         try:
-            await send_ranking(ctx, group, thread_id=(await ranking_kw(ctx, group)).get("message_thread_id"), **opts)
+            note = await _publish_ranking(ctx, group, kind, opts)
         except TelegramError as e:
             log.warning("classifica non inviata al gruppo %s: %s", group, e)
             await q.edit_message_text("⚠️ Non sono riuscito a mandarla nel gruppo." + send_error_hint(e))
             return
-        await q.edit_message_text("📣 Classifica mandata nel gruppo.")
+        await q.edit_message_text("📣 Classifica mandata nel gruppo." + (f"\n{note}" if note else ""))
         return
     # domanda 3: anteprima qui in privato, poi Manda sul gruppo / Annulla
     await q.answer()
@@ -4989,6 +5069,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("topic_sondaggi", cmd_poll_topic))
     app.add_handler(CommandHandler("topic_partite", cmd_matches_topic))
     app.add_handler(CommandHandler("topic_ranking", cmd_ranking_topic))
+    app.add_handler(CommandHandler("topic_ranking_wdc", cmd_wdc_topic))
     app.add_handler(CommandHandler("membri", cmd_members))
     app.add_handler(CommandHandler(["risultati_giornata", "risultati_sessione"], cmd_results))
     app.add_handler(CommandHandler("risultato_partita", cmd_match_result))
