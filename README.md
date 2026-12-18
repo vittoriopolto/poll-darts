@@ -204,6 +204,13 @@ giornata conviene una di queste:
 | `MUTE_MODE` | | `invio` | `invio` o `chiusura` |
 | `WEBHOOK_SECRET` | | derivato dal token | |
 | `PUBLIC_URL` | | `RENDER_EXTERNAL_URL` | solo fuori da Render; se vuoto → polling |
+| `BREVO_API_KEY` | | | per mandare il tabellone per mail (/aggiungi_mail); chiave API di Brevo |
+| `MAIL_FROM` | | | mittente delle mail, verificato su Brevo (Senders) |
+| `MAIL_FROM_NAME` | | `PDC180 POLL` | nome del mittente |
+
+**Tabellone per mail**: Render Free blocca l'SMTP (Gmail ecc.), quindi le mail partono con l'API HTTPS di
+Brevo (gratis fino a 300 al giorno). Crea un account su brevo.com, verifica il mittente in *Senders*,
+crea una chiave in *SMTP & API > API Keys* e metti `BREVO_API_KEY` e `MAIL_FROM` su Render.
 
 **Copertina personalizzata**: metti un file `assets/cover.png` (o `.jpg`) nel repo e verrà usato al
 posto di quella generata.

@@ -872,6 +872,41 @@ async def scenario_bracket():
     upd, edits = make_cb(f"ptg:{sid}:b")
     await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
     assert [c[0] for c in bot.calls] == ["photo"] and "Tabellone mandato" in edits[0]
+    # /aggiungi_mail: aggiunge, scarta i non validi, poi "Lo mando anche per mail?" dopo il tabellone
+    upd, rep = make_update()
+    await h.cmd_add_mail(upd, make_ctx(bot, cfg, database, ["a@x.it,", "B@Y.com", "boh", "a@x.it"]))
+    assert "a@x.it, b@y.com" in rep[-1] and "boh" in rep[-1]
+    assert await database.get_setting("bracket_emails") == "a@x.it\nb@y.com"
+    sent_mail = []
+
+    async def fake_send(to, subject, html, png, filename):
+        sent_mail.append((to, subject, filename))
+        assert png[:8] == b"\x89PNG\r\n\x1a\n"
+    orig_send, h.mailer.send_image = h.mailer.send_image, fake_send
+    try:
+        bot.calls.clear()
+        upd, edits = make_cb(f"ptb:{sid}:y")
+        await h.cb_matches_bracket(upd, make_ctx(bot, cfg, database))
+        assert [c[0] for c in bot.calls] == ["photo", "msg"] and "per mail" in bot.calls[1][1][1]
+        assert [b.callback_data for b in bot.calls[1][2]["reply_markup"].inline_keyboard[0]] == [
+            f"pml:{sid}:y", f"pml:{sid}:n"]
+        bot.calls.clear()
+        upd, edits = make_cb(f"pml:{sid}:y")
+        await h.cb_matches_bracket_mail(upd, make_ctx(bot, cfg, database))
+        assert sent_mail and sent_mail[0][0] == ["a@x.it", "b@y.com"] and "2 indirizzi" in edits[0]
+        assert bot.calls[0][2]["reply_markup"].inline_keyboard[0][0].callback_data == f"ptg:{sid}:lb"
+        bot.calls.clear()
+        upd, edits = make_cb(f"pml:{sid}:n")
+        await h.cb_matches_bracket_mail(upd, make_ctx(bot, cfg, database))
+        assert len(sent_mail) == 1 and edits[0] == "Ok, niente mail." and [c[0] for c in bot.calls] == ["msg"]
+    finally:
+        h.mailer.send_image = orig_send
+    # 🗑 toglie gli indirizzi
+    for _ in range(2):
+        upd, edits = make_cb("mla:del:0")
+        await h.cb_mail_list(upd, make_ctx(bot, cfg, database))
+    assert await database.get_setting("bracket_emails") is None and "Nessun indirizzo" in edits[-1]
+
     # No -> domanda solita senza tabellone
     bot.calls.clear()
     upd, edits = make_cb(f"ptb:{sid}:n")

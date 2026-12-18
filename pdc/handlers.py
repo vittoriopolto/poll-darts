@@ -12,6 +12,7 @@ import warnings
 import zipfile
 from datetime import datetime, timedelta, timezone
 from html import escape
+from html import unescape as html_unescape
 
 from telegram import (ChatPermissions, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Update)
 from telegram.constants import ChatMemberStatus, ChatType, ParseMode
@@ -21,7 +22,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, ocr, photos, premier, scoring
+from . import bracket, images, livescore, mailer, ocr, photos, premier, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -525,6 +526,8 @@ HELP_ADMIN = (
     "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
     "/tabellone_imposta [<i>evento</i>] – incolla gli accoppiamenti del 1° turno (tabellone dell'evento)\n"
     "/tabellone [<i>evento</i>] – immagine del tabellone con i risultati salvati\n"
+    "/aggiungi_mail [<i>indirizzi</i>] – email a cui mandare il tabellone: dopo «Aggiorno il tabellone?» sì "
+    "il bot chiede se mandarlo anche per mail. Senza indirizzi mostra l'elenco (🗑 per togliere)\n"
     "/risultati_giornata <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
     "/risultati_giornata <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
     "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
@@ -1056,12 +1059,139 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
             png, caption = made
             await ctx.bot.send_photo(chat_id, png, caption=caption, parse_mode=ParseMode.HTML)
             with_bracket = True
+            emails = await _bracket_emails(ctx)
+            if emails:
+                n = len(emails)
+                kb = InlineKeyboardMarkup([[InlineKeyboardButton("📧 Sì, manda", callback_data=f"pml:{s.id}:y"),
+                                            InlineKeyboardButton("No", callback_data=f"pml:{s.id}:n")]])
+                await ctx.bot.send_message(
+                    chat_id, f"📧 Lo mando anche per mail? ({n} indirizz{'o' if n == 1 else 'i'}, vedi /aggiungi_mail)",
+                    reply_markup=kb)
+                return
         else:
             await ctx.bot.send_message(chat_id, "Nessun tabellone per questo evento (vedi /tabellone_imposta).")
     else:
         await q.answer()
         await q.edit_message_text("Ok, tabellone non aggiornato.")
     await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, with_bracket))
+
+
+async def cb_matches_bracket_mail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Dopo il tabellone aggiornato: "Lo mando anche per mail?" sì -> email con l'immagine; poi la domanda del gruppo."""
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    _, sid, ans = q.data.split(":")
+    s = await db(ctx).get_session(int(sid))
+    if not s:
+        await q.answer()
+        await q.edit_message_text("Giornata non trovata.")
+        return
+    chat_id = q.message.chat.id
+    if ans == "y":
+        await q.answer("Mando la mail…")
+        await q.edit_message_text("📧 " + await _send_bracket_mail(ctx, s.event_id))
+    else:
+        await q.answer()
+        await q.edit_message_text("Ok, niente mail.")
+    await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, True))
+
+
+async def _bracket_emails(ctx: ContextTypes.DEFAULT_TYPE) -> list[str]:
+    return mailer.parse_saved(await db(ctx).get_setting(mailer.SETTING_KEY))
+
+
+async def _send_bracket_mail(ctx: ContextTypes.DEFAULT_TYPE, event_id: int | None) -> str:
+    """Manda per mail l'immagine del tabellone agli indirizzi di /aggiungi_mail. Ritorna l'esito da mostrare."""
+    emails = await _bracket_emails(ctx)
+    if not emails:
+        return "Nessun indirizzo: aggiungili con /aggiungi_mail."
+    made = await _bracket_png(ctx, event_id) if event_id else None
+    if not made:
+        return "Nessun tabellone per questo evento."
+    png, caption = made
+    m = re.search(r"<b>(.*?)</b>", caption)
+    title = (html_unescape(m.group(1)) if m else "") or "Tabellone"
+    when = datetime.now(cfg(ctx).tz)
+    html = (f"<p>Ciao!</p><p>In allegato il tabellone aggiornato di <b>{escape(title)}</b> "
+            f"({when:%d/%m/%Y %H:%M}).</p><p>{escape(cfg(ctx).cover_title)}</p>")
+    fname = re.sub(r"[^A-Za-z0-9]+", "-", title).strip("-").lower() or "tabellone"
+    try:
+        await mailer.send_image(emails, f"Tabellone aggiornato · {title}", html, png,
+                                f"tabellone-{fname}-{when:%Y%m%d-%H%M}.png")
+    except mailer.MailError as e:
+        log.warning("tabellone non inviato per mail: %s", e)
+        return f"⚠️ Mail non mandata: {escape(str(e))}"
+    return f"Tabellone mandato per mail a {len(emails)} indirizz{'o' if len(emails) == 1 else 'i'}."
+
+
+def _mail_list_view(emails: list[str]) -> tuple[str, InlineKeyboardMarkup | None]:
+    if not emails:
+        text = "📧 Nessun indirizzo salvato per il tabellone."
+    else:
+        text = "📧 <b>Il tabellone aggiornato va per mail a:</b>\n" + "\n".join(
+            f"{i}. {escape(e)}" for i, e in enumerate(emails, 1))
+        text += "\n\nTocca 🗑 per togliere un indirizzo."
+    text += "\n\nPer aggiungerne: <code>/aggiungi_mail nome@esempio.it</code> (anche più di uno, separati da spazio)"
+    if not mailer.configured():
+        text += ("\n\n⚠️ Invio non ancora attivo: su Render mancano <code>BREVO_API_KEY</code> e "
+                 "<code>MAIL_FROM</code>.")
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"🗑 {e}", callback_data=f"mla:del:{i}")]
+                               for i, e in enumerate(emails)]) if emails else None
+    return text, kb
+
+
+async def cmd_add_mail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/aggiungi_mail [indirizzi]: indirizzi a cui mandare il tabellone aggiornato; senza argomenti li elenca."""
+    if not is_admin(update, ctx):
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        try:
+            await update.effective_message.delete()
+        except TelegramError:
+            pass
+        return
+    emails = await _bracket_emails(ctx)
+    raw = " ".join(ctx.args)
+    if not raw:
+        text, kb = _mail_list_view(emails)
+        await reply(update, text, reply_markup=kb)
+        return
+    ok, bad = mailer.split_addresses(raw)
+    added = [e for e in ok if e not in emails]
+    emails += added
+    if added:
+        await db(ctx).set_setting(mailer.SETTING_KEY, "\n".join(emails))
+    head = []
+    if added:
+        head.append("✅ Aggiunt" + ("o: " if len(added) == 1 else "i: ") + ", ".join(escape(e) for e in added))
+    if len(ok) > len(added):
+        head.append("Già in elenco: " + ", ".join(escape(e) for e in ok if e not in added))
+    if bad:
+        head.append("⚠️ Non sembrano indirizzi email: " + ", ".join(escape(b) for b in bad))
+    text, kb = _mail_list_view(emails)
+    await reply(update, "\n".join(head) + "\n\n" + text, reply_markup=kb)
+
+
+async def cb_mail_list(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    parts = q.data.split(":")
+    emails = await _bracket_emails(ctx)
+    if len(parts) == 3 and parts[1] == "del" and parts[2].isdigit() and int(parts[2]) < len(emails):
+        gone = emails.pop(int(parts[2]))
+        if emails:
+            await db(ctx).set_setting(mailer.SETTING_KEY, "\n".join(emails))
+        else:
+            await db(ctx).delete_setting(mailer.SETTING_KEY)
+        await q.answer(f"Tolto {gone}")
+    else:
+        await q.answer()
+    text, kb = _mail_list_view(emails)
+    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
 
 
 async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5032,6 +5162,9 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("tabellone", cmd_bracket))
     app.add_handler(CallbackQueryHandler(cb_bracket_to_group, pattern=r"^tbg:"))
     app.add_handler(CallbackQueryHandler(cb_matches_bracket, pattern=r"^ptb:"))
+    app.add_handler(CallbackQueryHandler(cb_matches_bracket_mail, pattern=r"^pml:"))
+    app.add_handler(CommandHandler("aggiungi_mail", cmd_add_mail))
+    app.add_handler(CallbackQueryHandler(cb_mail_list, pattern=r"^mla:"))
     app.add_handler(CommandHandler("consigli", cmd_consigli))
     app.add_handler(CommandHandler("suggerimenti", cmd_suggestions))
     app.add_handler(CommandHandler("suggerimento", start_suggestion, filters=filters.ChatType.PRIVATE))
@@ -5145,6 +5278,7 @@ BOT_COMMANDS_PRIVATE = [
     ("partite", "Elenco partite di una giornata: /partite id"),
     ("tabellone", "Immagine del tabellone dell'evento"),
     ("tabellone_imposta", "Accoppiamenti del 1° turno del tabellone"),
+    ("aggiungi_mail", "Email a cui mandare il tabellone aggiornato"),
     ("risultati_giornata", "Inserisci i risultati: /risultati_giornata id"),
     ("risultato_partita", "Risultato di una partita: /risultato_partita id"),
     ("aggiungi_winner", "Sondaggio vince l'evento: /aggiungi_winner id"),
