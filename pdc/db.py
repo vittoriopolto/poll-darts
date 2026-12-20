@@ -918,6 +918,21 @@ class DB:
             "JOIN sessions s ON s.id = m.session_id WHERE " + where, *args)]
         return scoring.compute(matches, sessions, votes, WINNER_POINTS)
 
+    async def user_voted_sessions(self, user_id: int) -> list[Session]:
+        """Giornate in cui l'utente ha votato almeno un sondaggio, dalla più vecchia alla più recente."""
+        rows = await self.pool.fetch(
+            "SELECT s.id, s.name, s.starts_at, s.created_by, s.chat_id, s.launched_at, s.closed_at, s.event_id, "
+            "s.nine_dart, s.phase_id FROM sessions s WHERE EXISTS (SELECT 1 FROM votes v JOIN matches m "
+            "ON m.id = v.match_id WHERE m.session_id = s.id AND v.user_id = $1) ORDER BY s.starts_at, s.id", user_id)
+        return [Session(**dict(r)) for r in rows]
+
+    async def user_session_votes(self, session_id: int, user_id: int) -> dict[int, int]:
+        """Voti dell'utente nella giornata: id partita -> scelta."""
+        rows = await self.pool.fetch(
+            "SELECT v.match_id, v.choice FROM votes v JOIN matches m ON m.id = v.match_id "
+            "WHERE m.session_id = $1 AND v.user_id = $2", session_id, user_id)
+        return {r["match_id"]: r["choice"] for r in rows}
+
     async def ranking(self, *, session_id: int | None = None, chat_id: int | None = None, tag: bool = True,
                       event_id: int | None = None, phase_id: int | None = None) -> list[RankRow]:
         """Classifica di chi ha votato, dal più alto. Punti secondo il regolamento dell'evento (scoring.py).
