@@ -468,7 +468,7 @@ async def scenario():
     await h.cb_ranking(upd, ctx)
     assert bot.calls == [] and edits == []
 
-    # --- sondaggi aperti: il bot si tiene sveglio chiamando il proprio /health
+    # --- il bot si tiene sveglio chiamando il proprio /health
     pings = []
     import pdc.handlers as hmod
     real_ping = hmod._ping
@@ -489,7 +489,7 @@ async def scenario():
     await h.close_due_polls(make_ctx(bot, cfg, database))
     assert bot.calls == []  # non richiude due volte
     await h.keep_awake(make_ctx(bot, cfg_pub, database))
-    assert len(pings) == 1  # sondaggi chiusi: niente più ping
+    assert len(pings) == 2  # anche a sondaggi chiusi: resta sempre sveglio
     hmod._ping = real_ping
 
     # classifica: chi ha disattivato il tag compare senza @
