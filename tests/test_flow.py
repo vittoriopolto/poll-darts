@@ -1799,9 +1799,27 @@ def test_extras():
 
 
 def test_ping():
-    upd, rep = make_update()
-    asyncio.run(h.cmd_ping(upd, make_ctx(FakeBot(), None, None)))
+    # con indirizzo pubblico: tasti «🏓 Pong?» e «🌐 Apri sito» (link a /health, funziona anche col bot addormentato)
+    markups = []
+    upd, rep = make_update(markups=markups)
+    asyncio.run(h.cmd_ping(upd, make_ctx(FakeBot(), NS(public_url="https://bot.example/"), None)))
     assert rep == ["🏓 pong"]
+    buttons = markups[0].inline_keyboard[0]
+    assert [(b.text, b.callback_data, b.url) for b in buttons] == [
+        ("🏓 Pong?", "ping:pong", None), ("🌐 Apri sito", None, "https://bot.example/health")]
+    # senza indirizzo pubblico (polling): solo «🏓 Pong?»
+    markups.clear()
+    upd, rep = make_update(markups=markups)
+    asyncio.run(h.cmd_ping(upd, make_ctx(FakeBot(), NS(public_url=""), None)))
+    assert [b.text for b in markups[0].inline_keyboard[0]] == ["🏓 Pong?"]
+    # il tasto «🏓 Pong?» risponde con un avviso
+    answers = []
+
+    async def answer(text=None, **kw):
+        answers.append(text)
+    upd = NS(callback_query=NS(answer=answer))
+    asyncio.run(h.cb_ping(upd, make_ctx(FakeBot(), None, None)))
+    assert answers == ["🏓 pong: sono sveglio!"]
 
 
 async def scenario_theme():
