@@ -2158,15 +2158,17 @@ def _ping(url: str) -> None:
 
 
 async def keep_awake(ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Job ricorrente: ogni 10 minuti il bot chiama il proprio /health dall'indirizzo pubblico.
+    """Job ricorrente: finché ci sono sondaggi aperti, il bot chiama il proprio /health dall'indirizzo pubblico.
 
-    Su Render Free il servizio si addormenta dopo 15 minuti senza richieste: da addormentato non chiude i
-    sondaggi all'orario giusto e i comandi possono restare senza risposta. Con questo ping resta sempre sveglio
-    (un mese intero sono ~744 ore, dentro le 750 gratuite di Render se è l'unico servizio Free)."""
+    Su Render Free il servizio si addormenta dopo 15 minuti senza richieste e, mentre dorme, non può chiudere
+    i sondaggi all'orario giusto né mandare il messaggio di chiusura. Con questo ping resta sveglio solo dal
+    lancio dei sondaggi alla loro chiusura."""
     c = cfg(ctx)
     if not c.public_url:
         return
     try:
+        if not await db(ctx).open_polls_count():
+            return
         await asyncio.to_thread(_ping, c.public_url.rstrip("/") + "/health")
     except Exception as e:  # il ping non deve mai far danni
         log.warning("keep_awake: %s", e)
