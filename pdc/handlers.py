@@ -587,7 +587,7 @@ HELP_ALL = (
     "🔔 l'avviso in privato quando escono i sondaggi\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
     "/mio_id – mostra il tuo ID Telegram\n"
-    "/ping – il bot risponde pong (utile per svegliarlo)"
+    "/ping – il bot risponde pong, con il tasto 🌐 Apri sito per svegliarlo quando dorme"
 )
 
 
@@ -651,8 +651,21 @@ async def cmd_theme(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """/ping: risponde pong (serve anche a svegliare il bot su Render Free)."""
-    await reply(update, "🏓 pong")
+    """/ping: risponde pong con due tasti.
+
+    «🏓 Pong?» chiede al bot se è sveglio; «🌐 Apri sito» apre l'indirizzo /health su Render. Il tasto link lo apre
+    Telegram, non il bot: funziona anche quando il bot dorme, quindi basta ritrovare un vecchio messaggio di /ping
+    per svegliarlo senza entrare in Render."""
+    rows = [[InlineKeyboardButton("🏓 Pong?", callback_data="ping:pong")]]
+    url = cfg(ctx).public_url
+    if url:
+        rows[0].append(InlineKeyboardButton("🌐 Apri sito", url=url.rstrip("/") + "/health"))
+    await reply(update, "🏓 pong", reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def cb_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasto «🏓 Pong?» di /ping: se il bot risponde è sveglio."""
+    await update.callback_query.answer("🏓 pong: sono sveglio!", show_alert=True)
 
 
 async def cmd_my_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5175,6 +5188,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler("ping", cmd_ping))
+    app.add_handler(CallbackQueryHandler(cb_ping, pattern=r"^ping:pong$"))
     app.add_handler(CommandHandler("tema", cmd_theme))
     app.add_handler(CommandHandler("profile_pics", cmd_profile_pics, filters=private))
     app.add_handler(CallbackQueryHandler(cb_profile_pics, pattern=r"^pp:[lsx]:"))
