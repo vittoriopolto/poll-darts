@@ -2445,11 +2445,13 @@ async def scenario_my_votes():
     assert await database.set_extra(m1.id, "180", True) == "added"
     x1 = next(m for m in await database.get_matches(s1) if m.kind)
     (m3,) = await database.get_matches(s2)
+    s3 = await database.create_session("Futura", datetime(2099, 1, 1, 14, 0, tzinfo=TZ), ADMIN, [("A", "B")], event_id=ev)
+    (m4,) = await database.get_matches(s3)
     for uid in (PLAYER, 301, 302, 303, 304):
         await database.upsert_user(uid, f"u{uid}", "N", None, GROUP)
     con = await asyncpg.connect(DSN)
     # Wade vince: lo vota solo PLAYER (1 su 5 < 25%) → Sensitivo
-    rows = [(m1.id, PLAYER, 1), (x1.id, PLAYER, 1), (m2.id, PLAYER, 1), (m3.id, PLAYER, 2)]
+    rows = [(m1.id, PLAYER, 1), (x1.id, PLAYER, 1), (m2.id, PLAYER, 1), (m3.id, PLAYER, 2), (m4.id, PLAYER, 1)]
     rows += [(m2.id, u, 2) for u in (301, 302, 303, 304)] + [(m1.id, 301, 2)]
     await con.executemany("INSERT INTO votes (match_id, user_id, choice) VALUES ($1, $2, $3)", rows)
     await con.close()
@@ -2457,13 +2459,14 @@ async def scenario_my_votes():
     await database.set_winner(x1.id, 2)
     await database.set_winner(m2.id, 1, 3, 1)
 
-    # ultima giornata votata: Giornata 2, senza risultati; tasto per tornare indietro
+    # giornata di oggi (l'ultima non futura): Giornata 2, senza risultati; tasti per le altre, niente 📅 Oggi
     markups = []
     upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER, markups=markups)
     await h.cmd_my_votes(upd, make_ctx(bot, cfg, database))
     assert "Giornata 2" in rep[0] and "[ x ] Price vs <b>Searle</b>" in rep[0], rep
-    kb = markups[0].inline_keyboard[0]
-    assert [b.callback_data for b in kb] == [f"mv:{s1}", "mv:x"] and kb[1].text == "2/2"
+    kb = markups[0].inline_keyboard
+    assert len(kb) == 1 and [b.callback_data for b in kb[0]] == [f"mv:{s1}", "mv:x", f"mv:{s3}"]
+    assert kb[0][1].text == "2/3"
 
     upd, edits = make_cb(f"mv:{s1}", chat_id=PLAYER, user_id=PLAYER)
     await h.cb_my_votes(upd, make_ctx(bot, cfg, database))
@@ -2473,6 +2476,11 @@ async def scenario_my_votes():
     assert "      [ 0 ] 💯 +180: <b>Littler</b>" in t
     assert "[ +5 🧙‍♂️ ] <b>Wade</b> 3 vs 1 Woodhouse" in t
     assert "<b>Totale giornata: 8 pt</b> (2 giuste su 3)" in t, t
+    # su un'altra giornata compare 📅 Oggi, che riporta alla Giornata 2
+    _, kb = await h._my_votes_page(make_ctx(bot, cfg, database), PLAYER, s1)
+    rows = kb.inline_keyboard
+    assert [b.callback_data for b in rows[0]] == ["mv:x", f"mv:{s2}"]
+    assert rows[1][0].text == "📅 Oggi" and rows[1][0].callback_data == f"mv:{s2}"
 
     # nel gruppo: il comando sparisce e la risposta arriva in privato
     upd, rep = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")

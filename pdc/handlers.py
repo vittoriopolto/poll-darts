@@ -495,20 +495,30 @@ async def cmd_stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("/stats: impossibile scrivere in privato a %s", user.id)
 
 
+def _today_index(sessions: list[Session], tz) -> int:
+    """Giornata di "oggi" in /miei_voti: l'ultima che inizia entro la fine di oggi (la prima se sono tutte future)."""
+    today = datetime.now(tz).date()
+    past = [i for i, s in enumerate(sessions) if s.starts_at.astimezone(tz).date() <= today]
+    return past[-1] if past else 0
+
+
 async def _my_votes_page(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
                          session_id: int | None = None) -> tuple[str, InlineKeyboardMarkup | None]:
-    """Testo + tasti ◀️ ▶️ di /miei_voti: la giornata richiesta o l'ultima in cui l'utente ha votato."""
+    """Testo + tasti ◀️ 📅 Oggi ▶️ di /miei_voti: la giornata richiesta o quella di oggi
+    (se oggi non hai votato, l'ultima giornata passata in cui hai votato)."""
     d = db(ctx)
+    tz = cfg(ctx).tz
     sessions = await d.user_voted_sessions(user_id)
     if not sessions:
         return "Non hai ancora votato nessun sondaggio. 🎯", None
-    idx = next((i for i, s in enumerate(sessions) if s.id == session_id), len(sessions) - 1)
+    today = _today_index(sessions, tz)
+    idx = next((i for i, s in enumerate(sessions) if s.id == session_id), today)
     s = sessions[idx]
     ev = await d.get_event(s.event_id) if s.event_id else None
     rules = ev.rules if ev else scoring.RULES_CLASSIC
     score = (await d.scores(session_id=s.id)).get(user_id)
     text = myvotes.text(ev.name if ev else None, s, await d.get_matches(s.id), await d.user_session_votes(s.id, user_id),
-                        rules, score, cfg(ctx).tz, WINNER_POINTS)
+                        rules, score, tz, WINNER_POINTS)
     if len(sessions) == 1:
         return text, None
     row = []
@@ -517,7 +527,10 @@ async def _my_votes_page(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
     row.append(InlineKeyboardButton(f"{idx + 1}/{len(sessions)}", callback_data="mv:x"))
     if idx < len(sessions) - 1:
         row.append(InlineKeyboardButton("Dopo ▶️", callback_data=f"mv:{sessions[idx + 1].id}"))
-    return text, InlineKeyboardMarkup([row])
+    rows = [row]
+    if idx != today:
+        rows.append([InlineKeyboardButton("📅 Oggi", callback_data=f"mv:{sessions[today].id}")])
+    return text, InlineKeyboardMarkup(rows)
 
 
 async def cmd_my_votes(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -647,7 +660,7 @@ HELP_ALL = (
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
     "/miei_voti – in privato: i tuoi voti giornata per giornata, con i punti presi su ogni partita "
-    "([ x ] = risultato non ancora inserito); ◀️ ▶️ per le altre giornate\n"
+    "([ x ] = risultato non ancora inserito); ◀️ ▶️ per le altre giornate, 📅 Oggi per tornare a oggi\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica e se ricevere "
     "🔔 l'avviso in privato quando escono i sondaggi\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
