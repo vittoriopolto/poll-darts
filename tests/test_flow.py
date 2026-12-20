@@ -800,6 +800,85 @@ async def scenario_lookup(monkeypatch):
     await database.close()
 
 
+async def scenario_pdc(monkeypatch):
+    import json
+    from pathlib import Path
+    import asyncpg
+    from pdc import pdcapi
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+    data = Path(__file__).parent / "data"
+    urls = []
+
+    async def fake_fetch(url):
+        urls.append(url)
+        if url.startswith(pdcapi.TOURNAMENTS_URL + "/?"):
+            return {"data": [{"id": "10873", "attributes": {"startDate": "2000-01-01", "endDate": "2100-01-01"}}]}
+        if url == pdcapi.TOURNAMENTS_URL + "/10873":
+            return json.loads((data / "pdc_torneo.json").read_text())
+        fid = url.split("/")[-2]
+        return json.loads((data / f"pdc_timeline_{fid}.json").read_text())
+    monkeypatch.setattr(pdcapi, "_fetch", fake_fetch)
+
+    start = datetime.now(TZ).replace(microsecond=0) - timedelta(hours=3)
+    sid = await database.create_session("Mondiale G10", start, ADMIN,
+                                        [("🏴 Christian Kist", "🏴 Luke Littler"), ("Zonneveld", "Mawson"),
+                                         ("Cor Dekker", "Ian White"), ("Gerwyn Price", "Rob Cross")])
+    m1, m2, m3, m4 = await database.get_matches(sid)
+    for k in ("180", "avg", "checkout"):
+        await database.set_extra(m1.id, k, True)
+    await database.set_extra(m3.id, "180", True)
+    other = await database.create_session("Da lanciare", start, ADMIN, [("Luke Littler", "Christian Kist")])
+    # solo le giornate lanciate
+    await con_exec("UPDATE sessions SET launched_at = now() WHERE id = $1", sid)
+
+    upd, rep = make_update()
+    await h.cmd_sessions(upd, make_ctx(bot, cfg, database))
+    assert f'start=pdc_{sid}">🎯 Risultati PDC</a>' in rep[0]
+
+    mk = []
+    upd, rep = make_update(markups=mk)
+    await h.cmd_pdc_results(upd, ctx := make_ctx(bot, cfg, database))
+    t = rep[0]
+    assert f"#{sid} Mondiale G10" in t and "Da lanciare" not in t, t
+    assert "(3-6) 🆕" in t and "(91.75-102.10) 🆕" in t and "(72-89) 🆕" in t, t
+    assert "statistiche PDC non ancora pubblicate" in t and "(non ancora finita)" in t
+    assert "Salvo i 🆕 (3 risultati e 3 extra)?" in t, t
+    assert not any("518554" in u for u in urls)  # niente statistiche senza domande extra
+    bot.calls.clear()
+    upd, _ = make_cb(mk[0].inline_keyboard[0][0].callback_data)
+    await h.cb_pdc_results_answer(upd, ctx)
+    ms = {m.id: m for m in await database.get_matches(sid)}
+    assert (ms[m1.id].winner, ms[m1.id].score1, ms[m1.id].score2) == (2, 0, 3)
+    assert (ms[m2.id].winner, ms[m3.id].winner, ms[m4.id].winner) == (1, 1, None)
+    assert [m.winner for m in ms.values() if m.parent_id == m1.id] == [2, 2, 2]
+    assert [m.winner for m in ms.values() if m.parent_id == m3.id] == [None]
+    assert "Salvati 6" in bot.calls[0][1][1]
+    assert (await database.get_matches(other))[0].winner is None
+
+    # già salvati: niente di nuovo
+    upd, rep = make_update()
+    await h.cmd_pdc_results(upd, make_ctx(bot, cfg, database))
+    assert "Niente di nuovo da salvare" in rep[0]
+    await database.close()
+
+
+async def con_exec(sql, *args):
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute(sql, *args)
+    await con.close()
+
+
+def test_pdc_results(monkeypatch):
+    asyncio.run(scenario_pdc(monkeypatch))
+
+
 def test_lookup_flow(monkeypatch):
     asyncio.run(scenario_lookup(monkeypatch))
 

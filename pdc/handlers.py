@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import io
+import itertools
 import json
 import re
 import logging
@@ -22,7 +23,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, mailer, ocr, photos, premier, scoring
+from . import bracket, images, livescore, mailer, ocr, pdcapi, photos, premier, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -531,6 +532,8 @@ HELP_ADMIN = (
     "/risultati_giornata <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
     "/risultati_giornata <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
     "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
+    "/leggi_risultati [<i>id</i>] – legge dal sito PDC i risultati mancanti delle giornate con i sondaggi lanciati "
+    "(o solo di quella), domande extra comprese (+180, AVG, chiusura), e li salva con ✅ (o tocca 🎯 in /giornate)\n"
     "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della giornata (o tocca 🔎 in /giornate)\n"
     "📋 <i>incolla in chat i risultati copiati da diretta.it</i> – il bot li abbina alle partite e li salva con ✅\n"
     "📷 <i>manda uno o più screenshot di diretta.it</i> – partite finite: propone i risultati da salvare; "
@@ -615,6 +618,11 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             and is_admin(update, ctx)):
         ctx.args = [arg[3:]]
         await cmd_search_results(update, ctx)
+        return
+    if (update.effective_chat.type == ChatType.PRIVATE and arg.startswith("pdc_") and arg[4:].isdigit()
+            and is_admin(update, ctx)):
+        ctx.args = [arg[4:]]
+        await cmd_pdc_results(update, ctx)
         return
     if update.effective_chat.type == ChatType.PRIVATE and arg == premier.START:
         await start_premier(update, ctx)
@@ -841,7 +849,8 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             phase_names[s.phase_id] = ph.name if ph else f"#{s.phase_id}"
         ev = (f" · evento #{s.event_id}" if s.event_id else "") + (
             f" · fase {escape(phase_names[s.phase_id])}" if s.phase_id else "")
-        search = (f' · <a href="{_deep_link(ctx, f"cr_{s.id}")}">🔎 Cerca risultati</a>'
+        search = (f' · <a href="{_deep_link(ctx, f"pdc_{s.id}")}">🎯 Risultati PDC</a>'
+                  f' · <a href="{_deep_link(ctx, f"cr_{s.id}")}">🔎 Cerca risultati</a>'
                   if matches and done < len(matches) else "")
         if not s.launched_at:
             search += f' · <a href="{_deep_link(ctx, f"ex_{s.id}")}">✏️ Domande extra</a>'
@@ -857,7 +866,8 @@ async def cmd_sessions(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     else:
         footer = ("Tocca ✏️ accanto a una partita per dare o correggere il risultato "
                   "(oppure <code>/risultato_partita ID</code>). "
-                  "Tocca 🔎 per cercare i risultati mancanti della giornata.\n"
+                  "Tocca 🎯 per leggere dal sito PDC i risultati mancanti, domande extra comprese "
+                  "(🔎 li cerca su TheSportsDB).\n"
                   "Sotto: 👀 nasconde la giornata da questo elenco, 🔀 la sposta in un'altra fase.")
         if n_hidden:
             footer += f"\n🙈 Giornate nascoste: {n_hidden} · /giornate nascoste per rivederle."
@@ -2775,6 +2785,163 @@ async def cb_lookup_session_answer(update: Update, ctx: ContextTypes.DEFAULT_TYP
     await q.edit_message_reply_markup(None)
     await ctx.bot.send_message(q.message.chat.id, f"✅ Salvati {saved} risultati.")
     await _ask_next(ctx, q.message.chat.id, sid, "m", 0)
+
+
+# ---------------------------------------------------------------- risultati dal sito PDC
+
+PDC_FAIL = "Il sito PDC non risponde, riprova tra poco o inserisci i risultati a mano."
+
+
+def _pdc_extra_line(x: Match, answer: int | None, stats: pdcapi.Stats | None) -> str:
+    if stats is None:
+        return f"      {x.extra_title()}  <i>⏳ statistiche PDC non ancora pubblicate</i>"
+    if answer is None:
+        return f"      {x.extra_title()}  <i>pari, decidi tu</i>"
+    return "      " + match_line(dataclasses.replace(x, winner=answer))
+
+
+def _pdc_stats_hint(kind: str, stats: pdcapi.Stats, swapped: bool) -> str:
+    """'(7-2)', '(97.73-86.42)'… nell'ordine dei giocatori del bot."""
+    pair = {"180": stats.n180, "avg": stats.avg, "checkout": stats.checkout}[kind]
+    a, b = (pair[1], pair[0]) if swapped else pair
+    fmt = (lambda v: f"{v:.2f}") if kind == "avg" else str
+    return f" ({fmt(a)}-{fmt(b)})"
+
+
+def _pdc_session_block(s: Session, matches: list[Match], linked: dict, stats: dict) -> tuple[str, dict, int]:
+    """Riepilogo di una giornata letto dal sito PDC: (testo, {match_id: [vincitore, p1, p2]} da salvare,
+    numero di extra in attesa delle statistiche)."""
+    games = [m for m in matches if not m.options]
+    extras = [m for m in matches if m.is_extra]
+    pending: dict[int, list] = {}
+    lines, n_wait = [], 0
+    for g in games:
+        hit = linked.get(g.id)
+        if g.winner is not None:
+            lines.append(match_line(g))
+        elif hit:
+            found = hit[1]
+            pending[g.id] = [found.winner, found.score1, found.score2]
+            lines.append(_found_text(g, found) + " 🆕")
+        else:
+            lines.append(f"{match_line(g)}  <i>(non ancora finita)</i>")
+        for x in (x for x in extras if x.parent_id == g.id):
+            if x.winner is not None:
+                lines.append("      " + match_line(x))
+                continue
+            if not hit:
+                lines.append(f"      {x.extra_title()}")
+                continue
+            st = stats.get(g.id)
+            ans = pdcapi.extra_answer(x.kind, st, hit[2], len(x.options or []) > 2) if st else None
+            line = _pdc_extra_line(x, ans, st)
+            if st is None:
+                n_wait += 1
+            elif ans is not None:
+                pending[x.id] = [ans, None, None]
+                line += _pdc_stats_hint(x.kind, st, hit[2]) + " 🆕"
+            lines.append(line)
+    return f"🎯 <b>#{s.id} {escape(s.name)}</b>\n" + "\n".join(lines), pending, n_wait
+
+
+def _missing_any(matches: list[Match]) -> bool:
+    return any(m.winner is None and (m.is_extra or not m.options) for m in matches)
+
+
+async def cmd_pdc_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/leggi_risultati [id_giornata]: legge dal sito PDC i risultati mancanti (domande extra comprese)
+    delle giornate con i sondaggi lanciati, o solo di quella indicata."""
+    if not is_admin(update, ctx):
+        return
+    if update.effective_chat.type != ChatType.PRIVATE:
+        await reply(update, "Leggi i risultati in privato con il bot.")
+        return
+    d = db(ctx)
+    if ctx.args:
+        sid = parse_session_arg(ctx)
+        s = await d.get_session(sid) if sid else None
+        if not s:
+            await reply(update, "Uso: /leggi_risultati (giornate lanciate) oppure /leggi_risultati <i>id_giornata</i>")
+            return
+        sessions = [s]
+    else:
+        now = now_utc()
+        sessions = [s for s in await d.list_sessions(30, by_start=True) if s.launched_at and s.starts_at <= now]
+    todo = []
+    for s in sorted(sessions, key=lambda s: s.starts_at):
+        matches = await d.get_matches(s.id)
+        if _missing_any(matches):
+            todo.append((s, matches))
+    if not todo:
+        await reply(update, "Tutte le giornate lanciate hanno già i risultati. 👌" if not ctx.args else
+                    f"Tutte le partite di <b>{escape(sessions[0].name)}</b> hanno già un risultato.")
+        return
+    days = list(dict.fromkeys(day for s, _ in todo for day in _lookup_days(s, cfg(ctx))))
+    try:
+        fixtures = await pdcapi.finished_fixtures(days)
+    except pdcapi.FetchError:
+        await reply(update, PDC_FAIL)
+        return
+    blocks, pending, n_wait = [], {}, 0
+    for s, matches in todo:
+        linked = pdcapi.match_fixtures([m for m in matches if not m.options], fixtures)
+        # statistiche solo per le partite con domande extra ancora senza risposta
+        need = list({x.parent_id for x in matches if x.is_extra and x.winner is None and x.parent_id in linked})
+        stats = dict(zip(need, await asyncio.gather(*(pdcapi.fetch_stats(linked[i][0].id) for i in need))))
+        text, p, w = _pdc_session_block(s, matches, linked, stats)
+        blocks.append(text)
+        pending.update(p)
+        n_wait += w
+    head = "📡 <b>Risultati dal sito PDC</b>\n\n" + "\n\n".join(blocks)
+    if n_wait:
+        head += ("\n\n⏳ La PDC pubblica le statistiche anche qualche ora dopo la fine: "
+                 "per le extra in attesa rilancia più tardi /leggi_risultati o mettile a mano.")
+    if not pending:
+        await reply(update, head + "\n\nNiente di nuovo da salvare.")
+        return
+    key = next(_pdc_keys)
+    ctx.user_data["pdc"] = {"key": key, "sessions": [s.id for s, _ in todo], "results": pending}
+    n_x = sum(1 for s, ms in todo for m in ms if m.id in pending and m.is_extra)
+    what = f"{len(pending) - n_x} risultati" + (f" e {n_x} extra" if n_x else "")
+    await reply(update, head + f"\n\nSalvo i 🆕 ({what})?", reply_markup=InlineKeyboardMarkup([[
+        InlineKeyboardButton(f"✅ Salva {len(pending)}", callback_data=f"pdok:{key}"),
+        InlineKeyboardButton("❌ Annulla", callback_data=f"pdno:{key}"),
+    ]]))
+
+
+_pdc_keys = itertools.count(1)
+
+
+async def cb_pdc_results_answer(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    kind, key = q.data.split(":")
+    data = ctx.user_data.get("pdc")
+    if data and str(data.get("key")) == key:
+        ctx.user_data.pop("pdc", None)
+    else:
+        data = None
+    await q.answer()
+    await q.edit_message_reply_markup(None)
+    if kind == "pdno" or not data:
+        await ctx.bot.send_message(q.message.chat.id, "Nessun risultato salvato." if kind == "pdno"
+                                   else "Lettura scaduta: rifai /leggi_risultati")
+        return
+    d = db(ctx)
+    results = data["results"]
+    saved = 0
+    for sid in data["sessions"]:
+        for m in await d.get_matches(sid):
+            r = results.get(m.id) or results.get(str(m.id))
+            if r and m.winner is None:  # nel frattempo non è stato messo a mano
+                await d.set_winner(m.id, *r)
+                saved += 1
+    await ctx.bot.send_message(q.message.chat.id, f"✅ Salvati {saved} risultati.")
+    for sid in data["sessions"]:
+        if not _missing_any(await d.get_matches(sid)):
+            await _ask_next(ctx, q.message.chat.id, sid, "m", 0)  # giornata completa: riepilogo e 📣 Pubblica
 
 
 # ---------------------------------------------------------------- incolla risultati (diretta.it)
@@ -5242,6 +5409,8 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
+    app.add_handler(CommandHandler("leggi_risultati", cmd_pdc_results))
+    app.add_handler(CallbackQueryHandler(cb_pdc_results_answer, pattern=r"^pd(ok|no):"))
     app.add_handler(CallbackQueryHandler(cb_lookup_match, pattern=r"^lr:"))
     app.add_handler(CallbackQueryHandler(cb_lookup_match_answer, pattern=r"^l(ok|no):"))
     app.add_handler(CallbackQueryHandler(cb_lookup_session_answer, pattern=r"^ls(ok|no):"))
