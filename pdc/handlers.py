@@ -23,7 +23,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, mailer, ocr, pdcapi, photos, premier, scoring
+from . import bracket, images, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -495,6 +495,66 @@ async def cmd_stats(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         log.info("/stats: impossibile scrivere in privato a %s", user.id)
 
 
+async def _my_votes_page(ctx: ContextTypes.DEFAULT_TYPE, user_id: int,
+                         session_id: int | None = None) -> tuple[str, InlineKeyboardMarkup | None]:
+    """Testo + tasti ◀️ ▶️ di /miei_voti: la giornata richiesta o l'ultima in cui l'utente ha votato."""
+    d = db(ctx)
+    sessions = await d.user_voted_sessions(user_id)
+    if not sessions:
+        return "Non hai ancora votato nessun sondaggio. 🎯", None
+    idx = next((i for i, s in enumerate(sessions) if s.id == session_id), len(sessions) - 1)
+    s = sessions[idx]
+    ev = await d.get_event(s.event_id) if s.event_id else None
+    rules = ev.rules if ev else scoring.RULES_CLASSIC
+    score = (await d.scores(session_id=s.id)).get(user_id)
+    text = myvotes.text(ev.name if ev else None, s, await d.get_matches(s.id), await d.user_session_votes(s.id, user_id),
+                        rules, score, cfg(ctx).tz, WINNER_POINTS)
+    if len(sessions) == 1:
+        return text, None
+    row = []
+    if idx > 0:
+        row.append(InlineKeyboardButton("◀️ Prima", callback_data=f"mv:{sessions[idx - 1].id}"))
+    row.append(InlineKeyboardButton(f"{idx + 1}/{len(sessions)}", callback_data="mv:x"))
+    if idx < len(sessions) - 1:
+        row.append(InlineKeyboardButton("Dopo ▶️", callback_data=f"mv:{sessions[idx + 1].id}"))
+    return text, InlineKeyboardMarkup([row])
+
+
+async def cmd_my_votes(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/miei_voti: i tuoi voti giornata per giornata, con i punti presi su ogni partita. Va in privato:
+    se scritto nel gruppo, il comando sparisce e la risposta arriva in privato."""
+    user = update.effective_user
+    if user is None or user.id == GROUP_ANONYMOUS_BOT:
+        return
+    await register_user(ctx, user)
+    text, kb = await _my_votes_page(ctx, user.id)
+    if update.effective_chat.type == ChatType.PRIVATE:
+        await reply(update, text, reply_markup=kb)
+        return
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+    try:
+        await ctx.bot.send_message(user.id, text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except TelegramError:
+        log.info("/miei_voti: impossibile scrivere in privato a %s", user.id)
+
+
+async def cb_my_votes(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasti ◀️ ▶️ di /miei_voti: mv:<id_giornata> (mv:x = contatore, non fa niente)."""
+    q = update.callback_query
+    arg = q.data.split(":")[1]
+    await q.answer()
+    if arg == "x":
+        return
+    text, kb = await _my_votes_page(ctx, update.effective_user.id, int(arg))
+    try:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    except BadRequest:
+        pass  # messaggio uguale
+
+
 # ---------------------------------------------------------------- comandi base
 
 HELP_ADMIN = (
@@ -586,6 +646,8 @@ HELP_ALL = (
     "/ranking_fase [<i>id</i>] – classifica di una fase dell'evento (default: quella corrente)\n"
     "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
     "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
+    "/miei_voti – in privato: i tuoi voti giornata per giornata, con i punti presi su ogni partita "
+    "([ x ] = risultato non ancora inserito); ◀️ ▶️ per le altre giornate\n"
     "/impostazioni – in privato: scegli se essere taggato con la @ in classifica e se ricevere "
     "🔔 l'avviso in privato quando escono i sondaggi\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
@@ -5364,6 +5426,8 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_settings, pattern=r"^(tag|ntf):(on|off)$"))
     app.add_handler(CommandHandler("notifica", cmd_notify))
     app.add_handler(CommandHandler("stats", cmd_stats))
+    app.add_handler(CommandHandler("miei_voti", cmd_my_votes))
+    app.add_handler(CallbackQueryHandler(cb_my_votes, pattern=r"^mv:"))
     app.add_handler(CommandHandler(["giornate", "sessioni"], cmd_sessions))
     app.add_handler(CallbackQueryHandler(cb_session_hide, pattern=r"^gv:\d+$"))
     app.add_handler(CallbackQueryHandler(cb_session_phase, pattern=r"^gf:"))
@@ -5474,6 +5538,7 @@ BOT_COMMANDS_PRIVATE = [
     ("stats_chisiamo", "Percentuali di «Quanti siamo?»"),
     ("crea_feedback", "Crea un feedback (domande e risposte)"),
     ("risultati_feedback", "Risultati feedback: /risultati_feedback id [n]"),
+    ("miei_voti", "I tuoi voti e i punti presi, giornata per giornata"),
     ("impostazioni", "Tag in classifica e notifiche sondaggi"),
     ("suggerimento", "Scrivi un suggerimento"),
     ("suggerimenti", "Suggerimenti ricevuti (admin)"),

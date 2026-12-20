@@ -2402,3 +2402,67 @@ async def scenario_profile_pics():
 
 def test_profile_pics():
     asyncio.run(scenario_profile_pics())
+
+
+async def scenario_my_votes():
+    import asyncpg
+    con = await asyncpg.connect(DSN)
+    await con.execute("DROP TABLE IF EXISTS bot_settings, phases, suggestions, brackets, feedback_answers, feedback_options, feedback_questions, feedback_pools, votes, matches, sessions, events, group_members, users CASCADE")
+    await con.close()
+    cfg = Config(bot_token="1:x", database_url=DSN, admin_ids=frozenset({ADMIN}), tz=TZ, public_url=None,
+                 port=0, webhook_secret="s", close_minutes_before=5, cover_title="PDC180 POLL", mute_mode="invio")
+    database = await DB.connect(DSN, 5)
+    bot = FakeBot()
+
+    # mai votato
+    upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER)
+    await h.cmd_my_votes(upd, make_ctx(bot, cfg, database))
+    assert "Non hai ancora votato" in rep[0]
+
+    ev = await database.create_event("Mondiale", ADMIN)  # nuovo evento: regolamento a giornate
+    day = datetime(2026, 12, 19, 14, 0, tzinfo=TZ)
+    s1 = await database.create_session("Giornata 1", day, ADMIN, [("Littler", "Kist"), ("Wade", "Woodhouse")], event_id=ev)
+    s2 = await database.create_session("Giornata 2", day + timedelta(days=1), ADMIN, [("Price", "Searle")], event_id=ev)
+    m1, m2 = await database.get_matches(s1)
+    assert await database.set_extra(m1.id, "180", True) == "added"
+    x1 = next(m for m in await database.get_matches(s1) if m.kind)
+    (m3,) = await database.get_matches(s2)
+    for uid in (PLAYER, 301, 302, 303, 304):
+        await database.upsert_user(uid, f"u{uid}", "N", None, GROUP)
+    con = await asyncpg.connect(DSN)
+    # Wade vince: lo vota solo PLAYER (1 su 5 < 25%) → Sensitivo
+    rows = [(m1.id, PLAYER, 1), (x1.id, PLAYER, 1), (m2.id, PLAYER, 1), (m3.id, PLAYER, 2)]
+    rows += [(m2.id, u, 2) for u in (301, 302, 303, 304)] + [(m1.id, 301, 2)]
+    await con.executemany("INSERT INTO votes (match_id, user_id, choice) VALUES ($1, $2, $3)", rows)
+    await con.close()
+    await database.set_winner(m1.id, 1, 3, 0)
+    await database.set_winner(x1.id, 2)
+    await database.set_winner(m2.id, 1, 3, 1)
+
+    # ultima giornata votata: Giornata 2, senza risultati; tasto per tornare indietro
+    markups = []
+    upd, rep = make_update(user_id=PLAYER, chat_id=PLAYER, markups=markups)
+    await h.cmd_my_votes(upd, make_ctx(bot, cfg, database))
+    assert "Giornata 2" in rep[0] and "[ x ] Price vs <b>Searle</b>" in rep[0], rep
+    kb = markups[0].inline_keyboard[0]
+    assert [b.callback_data for b in kb] == [f"mv:{s1}", "mv:x"] and kb[1].text == "2/2"
+
+    upd, edits = make_cb(f"mv:{s1}", chat_id=PLAYER, user_id=PLAYER)
+    await h.cb_my_votes(upd, make_ctx(bot, cfg, database))
+    t = edits[0]
+    assert "🗳 <b>I miei voti – Mondiale</b>" in t and "📅 <b>Giornata 1 – sab 19/12</b>" in t, t
+    assert "[ +3 ] <b>Littler</b> 3 vs 0 Kist" in t
+    assert "      [ 0 ] 💯 +180: <b>Littler</b>" in t
+    assert "[ +5 🧙‍♂️ ] <b>Wade</b> 3 vs 1 Woodhouse" in t
+    assert "<b>Totale giornata: 8 pt</b> (2 giuste su 3)" in t, t
+
+    # nel gruppo: il comando sparisce e la risposta arriva in privato
+    upd, rep = make_update(user_id=PLAYER, chat_id=GROUP, chat_type="supergroup")
+    await h.cmd_my_votes(upd, make_ctx(bot, cfg, database))
+    assert rep == []
+    assert bot.calls[-1][0] == "msg" and bot.calls[-1][1][0] == PLAYER and "Giornata 2" in bot.calls[-1][1][1], bot.calls[-1]
+    await database.close()
+
+
+def test_my_votes():
+    asyncio.run(scenario_my_votes())
