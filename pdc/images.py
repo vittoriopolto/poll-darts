@@ -402,6 +402,7 @@ _OTHER_FLAGS = {"PHI": _flag_phi, "CHN": _flag_chn, "HKG": _flag_hkg, "KEN": _fl
 
 def _flag(d: ImageDraw.ImageDraw, x: float, y: float, code: str | None, w: int = 26, h: int = 18) -> None:
     box = (x, y, x + w, y + h)
+    k = w / 26  # i dettagli sono disegnati per la misura base 26x18
     if code in _STRIPES:
         ori, cols = _STRIPES[code]
         n = len(cols)
@@ -413,17 +414,17 @@ def _flag(d: ImageDraw.ImageDraw, x: float, y: float, code: str | None, w: int =
     elif code in _CROSSES:
         bg, fg, off = _CROSSES[code]
         d.rectangle(box, fill=bg)
-        cx = x + w / 2 - off
-        d.rectangle((cx - 2, y, cx + 2, y + h), fill=fg)
-        d.rectangle((x, y + h / 2 - 2, x + w, y + h / 2 + 2), fill=fg)
+        cx = x + w / 2 - off * k
+        d.rectangle((cx - 2 * k, y, cx + 2 * k, y + h), fill=fg)
+        d.rectangle((x, y + h / 2 - 2 * k, x + w, y + h / 2 + 2 * k), fill=fg)
     elif code == "SCO":
         d.rectangle(box, fill=(0, 94, 184))
-        d.line((x, y, x + w, y + h), fill=_FW, width=4)
-        d.line((x, y + h, x + w, y), fill=_FW, width=4)
+        d.line((x, y, x + w, y + h), fill=_FW, width=round(4 * k))
+        d.line((x, y + h, x + w, y), fill=_FW, width=round(4 * k))
     elif code == "WAL":
         d.rectangle((x, y, x + w, y + h / 2), fill=_FW)
         d.rectangle((x, y + h / 2, x + w, y + h), fill=(0, 177, 64))
-        d.ellipse((x + w / 2 - 6, y + h / 2 - 5, x + w / 2 + 6, y + h / 2 + 5), fill=_FR)
+        d.ellipse((x + w / 2 - 6 * k, y + h / 2 - 5 * k, x + w / 2 + 6 * k, y + h / 2 + 5 * k), fill=_FR)
     elif code == "CZE":
         d.rectangle((x, y, x + w, y + h / 2), fill=_FW)
         d.rectangle((x, y + h / 2, x + w, y + h), fill=(215, 20, 26))
@@ -431,29 +432,29 @@ def _flag(d: ImageDraw.ImageDraw, x: float, y: float, code: str | None, w: int =
     elif code in ("AUS", "NZL", "GBR"):
         d.rectangle(box, fill=(1, 33, 105))
         if code == "GBR":
-            d.line((x, y, x + w, y + h), fill=_FW, width=4)
-            d.line((x, y + h, x + w, y), fill=_FW, width=4)
-            d.rectangle((x + w / 2 - 3, y, x + w / 2 + 3, y + h), fill=_FR)
-            d.rectangle((x, y + h / 2 - 3, x + w, y + h / 2 + 3), fill=_FR)
+            d.line((x, y, x + w, y + h), fill=_FW, width=round(4 * k))
+            d.line((x, y + h, x + w, y), fill=_FW, width=round(4 * k))
+            d.rectangle((x + w / 2 - 3 * k, y, x + w / 2 + 3 * k, y + h), fill=_FR)
+            d.rectangle((x, y + h / 2 - 3 * k, x + w, y + h / 2 + 3 * k), fill=_FR)
         else:
             for px, py in ((8, 14), (19, 5), (22, 12), (17, 15)):
-                d.ellipse((x + px - 2, y + py - 2, x + px + 2, y + py + 2),
+                d.ellipse((x + (px - 2) * k, y + (py - 2) * k, x + (px + 2) * k, y + (py + 2) * k),
                           fill=_FW if code == "AUS" else _FR)
-            d.rectangle((x, y, x + 11, y + 7), fill=_FR)
+            d.rectangle((x, y, x + 11 * k, y + 7 * k), fill=_FR)
     elif code == "JPN":
         d.rectangle(box, fill=_FW)
-        d.ellipse((x + w / 2 - 5, y + h / 2 - 5, x + w / 2 + 5, y + h / 2 + 5), fill=(188, 0, 45))
+        d.ellipse((x + w / 2 - 5 * k, y + h / 2 - 5 * k, x + w / 2 + 5 * k, y + h / 2 + 5 * k), fill=(188, 0, 45))
     elif code == "USA":
         for i in range(7):
             d.rectangle((x, y + h * i / 7, x + w, y + h * (i + 1) / 7), fill=_FR if i % 2 == 0 else _FW)
-        d.rectangle((x, y, x + 12, y + 10), fill=(60, 59, 110))
+        d.rectangle((x, y, x + 12 * k, y + 10 * k), fill=(60, 59, 110))
     elif code in _OTHER_FLAGS:
         _OTHER_FLAGS[code](d, x, y, w, h)
     else:  # nazione sconosciuta: la sigla in un riquadro grigio
         d.rectangle(box, fill=(60, 60, 68))
-        f = _font(10, True)
+        f = _font(round(10 * k), True)
         t = (code or "")[:3]
-        d.text((x + (w - d.textlength(t, font=f)) / 2, y + 3), t, font=f, fill=WHITE)
+        d.text((x + (w - d.textlength(t, font=f)) / 2, y + 3 * k), t, font=f, fill=WHITE)
     d.rectangle(box, outline=(0, 0, 0), width=1)
 
 
@@ -466,24 +467,34 @@ def _short_name(name: str, d: ImageDraw.ImageDraw, font, max_w: int) -> str:
     return short
 
 
-def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], updated: str = "") -> bytes:
+def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], updated: str = "",
+                  light: bool = False) -> bytes:
     """Tabellone a eliminazione diretta (fino a 64 partite nel 1° turno, come il Mondiale): metà sinistra
     (primo accento del tema) e destra (secondo), finale al centro.
 
     rounds: lista di turni (dal primo alla finale) di oggetti con p1, p2 (giocatori con name, seed, nat o
-    None), s1, s2, winner; names: nomi dei turni nello stesso ordine."""
+    None), s1, s2, winner; names: nomi dei turni nello stesso ordine.
+    light: tabellone corto (rounds parte dal turno in corso): caselle e scritte più grandi, solo cognomi."""
     n_side = len(rounds) - 1  # colonne per lato (la finale sta al centro)
     per_side = max(len(rounds[0]) // 2, 1)
-    M, GAP, ROW = 30, 22, 30
+    z = 1.45 if light else 1  # ingrandimento di caselle e scritte
+
+    def px(n: float) -> int:
+        return round(n * z)
+
+    M, GAP, ROW = 30, 22, px(30)
     BOX = 2 * ROW + 2
-    COL_R1, COL = 300, 188
-    STEP = 84 if per_side > 1 else 120
+    COL_R1, COL = (310, 240) if light else (300, 188)
+    if light:
+        STEP = 112 if per_side > 8 else 138
+    else:
+        STEP = 84 if per_side > 1 else 120
     seeds = any(p and p.seed for m in rounds[0] for p in (m.p1, m.p2))
     side_w = COL_R1 + (n_side - 1) * COL + n_side * GAP
-    W = max(2 * M + 2 * side_w + 240, 1600)
+    W = max(2 * M + 2 * side_w + (320 if light else 240), 1600)
     final_w = W - 2 * M - 2 * side_w - 2 * GAP
     TOP = 330
-    H = TOP + (per_side - 1) * STEP + BOX + 100 + (140 if per_side <= 2 else 0)
+    H = TOP + (per_side - 1) * STEP + BOX + 100 + (px(140) if per_side <= 2 else 0)
 
     img = _background(W, H)
     d = ImageDraw.Draw(img)
@@ -510,12 +521,12 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
         w = COL_R1 if r == 0 else COL
         return (M + off, w) if side == 0 else (W - M - off - w, w)
 
-    lf = _font(22, True)
+    lf = _font(px(22), True)
     for side in (0, 1):
         for r in range(n_side):
             x, w = col_x(side, r)
             lab = names[r]
-            d.text((x + (w - d.textlength(lab, font=lf)) / 2, TOP - 50), lab, font=lf,
+            d.text((x + (w - d.textlength(lab, font=lf)) / 2, TOP - px(50)), lab, font=lf,
                    fill=RED if side == 0 else LIGHT2)
 
     line_c = (70, 70, 80)
@@ -536,34 +547,38 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
             win = played and m.winner == i + 1
             lose = played and not win
             if win:
-                d.rectangle((x, y, x + 5, y + ROW), fill=acc)
-            tx = x + 10
+                d.rectangle((x, y, x + px(5), y + ROW), fill=acc)
+            tx = x + px(10)
             if full and seeds:
                 if p.seed:
-                    sf_ = _font(14, True)
+                    sf_ = _font(px(14), True)
                     st = str(p.seed)
-                    d.text((tx + 22 - d.textlength(st, font=sf_), y + 8), st, font=sf_, fill=MUTED)
-                tx += 28
+                    d.text((tx + px(22) - d.textlength(st, font=sf_), y + px(8)), st, font=sf_, fill=MUTED)
+                tx += px(28)
             if p.nat:
-                _flag(d, tx, y + 6, p.nat)
-                tx += 34 if full else 33
-            fs = 17 if full else 16
+                _flag(d, tx, y + px(6), p.nat, px(26), px(18))
+                tx += px(34 if full else 33)
+            fs = px(17 if full else 16)
             nf = _font(fs) if lose else _font(fs, True)
-            sc_w = 34 if has_score else 6
+            sc_w = px(34 if has_score else 6)
             room = x + w - sc_w - tx - 4
             name = p.name
-            if not full:
+            if not full or light:
                 name = _short_name(name, d, nf, room)
             elif d.textlength(name, font=nf) > room and " " in name:
                 f0, _, r0 = name.partition(" ")
                 name = f"{f0[0]}. {r0}"
-            d.text((tx, y + (5 if full else 6)), _fit(d, name, nf, room), font=nf, fill=MUTED if lose else WHITE)
+            dy = 0
+            while light and fs > px(12) and d.textlength(name, font=nf) > room:  # cognome lungo: più piccolo, non tagliato
+                fs, dy = fs - 1, dy + 0.5
+                nf = _font(fs) if lose else _font(fs, True)
+            d.text((tx, y + px(5 if full else 6) + dy), _fit(d, name, nf, room), font=nf, fill=MUTED if lose else WHITE)
             if has_score:
                 s = str(scores[i])
-                scf = _font(20, True)
-                bx = x + w - 30
+                scf = _font(px(20), True)
+                bx = x + w - px(30)
                 d.rectangle((bx, y, x + w, y + ROW), fill=acc if win else (40, 40, 46))
-                d.text((bx + 15 - d.textlength(s, font=scf) / 2, y + 3), s, font=scf, fill=WHITE if win else MUTED)
+                d.text((bx + px(15) - d.textlength(s, font=scf) / 2, y + px(3)), s, font=scf, fill=WHITE if win else MUTED)
 
     def link(side, r, cy_a, cy_b, cy_next, hi_a, hi_b):
         x, w = col_x(side, r)
@@ -606,21 +621,21 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
             d.line((x, fcy, fx1, fcy), fill=c, width=3)
 
     # finale al centro, più larga
-    ff = _title_font(40)
+    ff = _title_font(px(40))
     lab = names[-1]
-    d.text((fx0 + (final_w - d.textlength(lab, font=ff)) / 2, fcy - 110), lab, font=ff, fill=CREAM)
+    d.text((fx0 + (final_w - d.textlength(lab, font=ff)) / 2, fcy - px(110)), lab, font=ff, fill=CREAM)
     d.rectangle((fx0, fcy - BOX / 2 - 4, fx1, fcy + BOX / 2 + 4), outline=CREAM, width=2)
     draw_box(fx0 + 4, final_w - 8, fcy, final, 0, False)
     champ = final.winner_player() if final.winner in (1, 2) else None
-    cf = _font(20, True)
+    cf = _font(px(20), True)
     cl = "CAMPIONE"
-    d.text((fx0 + (final_w - d.textlength(cl, font=cf)) / 2, fcy + 70), cl, font=cf, fill=MUTED)
-    d.rounded_rectangle((fx0, fcy + 104, fx1, fcy + 150), radius=10, fill=RED if champ else None,
+    d.text((fx0 + (final_w - d.textlength(cl, font=cf)) / 2, fcy + px(70)), cl, font=cf, fill=MUTED)
+    d.rounded_rectangle((fx0, fcy + px(104), fx1, fcy + px(150)), radius=10, fill=RED if champ else None,
                         outline=CREAM, width=2)
     ct = champ.name if champ else "?"
-    ctf = _font(24, True)
+    ctf = _font(px(24), True)
     ct = _fit(d, ct, ctf, final_w - 20)
-    d.text((fx0 + (final_w - d.textlength(ct, font=ctf)) / 2, fcy + 112), ct, font=ctf,
+    d.text((fx0 + (final_w - d.textlength(ct, font=ctf)) / 2, fcy + px(112)), ct, font=ctf,
            fill=WHITE if champ else CREAM)
 
     foot = _brand("PDC180 POLL") + " · " + ("numeri = teste di serie · " if seeds else "") + "in evidenza chi passa il turno"

@@ -72,3 +72,40 @@ def test_world_championship_128_players():
     finally:
         images.set_theme("classico")
     assert png[:4] == b"\x89PNG"
+
+
+def test_light_start():
+    """LIGHT: dal turno in corso, ma sempre almeno 8 partite per lato."""
+    _, players = bracket.parse_draw("\n".join(f"Tizio{i:02d}a - Tizio{i:02d}b" for i in range(64)))
+    ms = []
+
+    def play_round(r, skip=0):
+        for bm in bracket.build_rounds(players, ms)[r][skip:]:
+            ms.append(NS(player1=bm.p1.name, player2=bm.p2.name, winner=1, score1=3, score2=0))
+
+    def start():
+        return bracket.light_start(bracket.build_rounds(players, ms))
+    assert start() == 0                      # 1° turno da giocare
+    play_round(0, skip=1)
+    assert start() == 0                      # manca ancora una partita
+    ms.append(NS(player1="Tizio00a", player2="Tizio00b", winner=1, score1=3, score2=0))
+    assert start() == 1                      # si gioca il 2° turno: il 1° sparisce
+    for r in range(1, 7):
+        play_round(r)
+        assert start() == 2                  # dal 3° turno alla finale: 8 partite per lato
+    rounds = bracket.build_rounds(players, ms)
+    assert bracket.current_round(rounds) == 6 and len(rounds[2]) == 16
+    png = images.bracket_image("Mondiale", "TABELLONE", rounds[2:], bracket.round_names(7)[2:], light=True)
+    assert png[:4] == b"\x89PNG"
+
+
+def test_light_start_missing_old_result_and_small_draw():
+    _, players = bracket.parse_draw("\n".join(f"Tizio{i:02d}a - Tizio{i:02d}b" for i in range(32)))
+    rounds = bracket.build_rounds(players, [])
+    for bm in rounds[0][1:]:
+        bm.winner = 1
+    rounds[1][5].winner = 1                  # il 2° turno è già iniziato: un risultato mancante non lo blocca
+    assert bracket.current_round(rounds) == 1 and bracket.light_start(rounds) == 1
+    small = bracket.build_rounds(players[:16], [])
+    small[0][0].winner = 1
+    assert bracket.light_start(small) == 0   # 4 partite per lato: sempre tutto
