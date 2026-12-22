@@ -23,7 +23,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring
+from . import bracket, images, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring, version
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -665,7 +665,8 @@ HELP_ALL = (
     "🔔 l'avviso in privato quando escono i sondaggi\n"
     "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
     "/mio_id – mostra il tuo ID Telegram\n"
-    "/ping – il bot risponde pong, con il tasto 🌐 Apri sito per svegliarlo quando dorme"
+    "/ping – il bot risponde pong, con il tasto 🌐 Apri sito per svegliarlo quando dorme\n"
+    "/version – la versione del bot online (commit GitHub) e da quando è acceso"
 )
 
 
@@ -749,6 +750,18 @@ async def cmd_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 async def cb_ping(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Tasto «🏓 Pong?» di /ping: se il bot risponde è sveglio."""
     await update.callback_query.answer("🏓 pong: sono sveglio!", show_alert=True)
+
+
+async def cmd_version(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/version: il commit GitHub in esecuzione, per controllare se un rilascio è online."""
+    v, tz = version.CURRENT, cfg(ctx).tz
+    lines = [f"🔖 Versione online: <code>{v.commit}</code>" if v.commit else "🔖 Versione online: sconosciuta"]
+    if v.title:
+        lines.append(f"📝 {escape(v.title)}")
+    if v.date:
+        lines.append(f"📅 Commit del {v.date.astimezone(tz):%d/%m/%Y %H:%M}")
+    lines.append(f"🚀 Bot acceso dal {version.STARTED_AT.astimezone(tz):%d/%m/%Y %H:%M}")
+    await reply(update, "\n".join(lines))
 
 
 async def cmd_my_id(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5431,6 +5444,7 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler("ping", cmd_ping))
+    app.add_handler(CommandHandler("version", cmd_version))
     app.add_handler(CallbackQueryHandler(cb_ping, pattern=r"^ping:pong$"))
     app.add_handler(CommandHandler("tema", cmd_theme))
     app.add_handler(CommandHandler("profile_pics", cmd_profile_pics, filters=private))
@@ -5558,6 +5572,7 @@ BOT_COMMANDS_PRIVATE = [
     ("suggerimenti", "Suggerimenti ricevuti (admin)"),
     ("annulla", "Annulla la creazione in corso"),
     ("ping", "Sveglia il bot (risponde pong)"),
+    ("version", "Versione del bot online"),
 ]
 BOT_COMMANDS_GROUP = [
     ("ranking", "Classifica globale"),

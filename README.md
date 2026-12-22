@@ -62,6 +62,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo. Sotto, 🔔 Attiva notifiche / 🔕 Disattiva notifiche: chi le attiva riceve in privato «Sondaggi pubblicati» con il tasto 🗳️ Vai a votare (apre il gruppo sul primo sondaggio). Di default spente; chi blocca il bot viene tolto dagli avvisi |
 | privato (admin) | `/notifica [ID]` | rimanda a mano l'avviso in privato della giornata (default: l'ultima lanciata) |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
+| ovunque | `/version` | commit GitHub in esecuzione (hash, titolo, data) e da quando il bot è acceso: serve a controllare se un rilascio è online |
 
 **Nomi letti dagli screenshot**: diretta.it scrive `Bialecki S.`; il bot lo abbina al giocatore già usato nelle
 partite o nei tabelloni (`Sebastian Białecki`, accenti e lettere come ł compresi) e salva sempre quel nome, preferendo
@@ -248,6 +249,7 @@ pdc/
   schema.sql    tabelle (create in automatico)
   parsing.py    lettura partite/orari, piazzamenti a pari merito
   images.py     copertina e classifica in PNG (Pillow)
+  version.py    commit git in esecuzione, per /version
   ocr.py        lettura screenshot di diretta.it (Tesseract) e abbinamento dei nomi
 assets/logo.jpg logo PDC180 (usato nelle immagini)
 assets/fonts    DejaVu Sans e Liberation Sans (licenze libere)
