@@ -168,6 +168,10 @@ Le foto si abbinano per nome (basta anche il solo cognome, se è di un solo gioc
 2. *Connect* → copia la connection string (`postgresql://...?sslmode=require`) → `DATABASE_URL`.
    Va bene sia quella diretta sia quella "pooled". Le tabelle vengono create in automatico al primo avvio.
 3. Il free tier mette in pausa il database dopo 5 minuti di inattività: si risveglia da solo in ~1 secondo.
+   Il bot è fatto per lasciarlo dormire: apre la connessione alla prima query e la chiude dopo 10 secondi senza
+   query; i job interni (chiusura sondaggi, `keep_awake`) usano gli orari tenuti in memoria; i messaggi nel gruppo
+   di chi è già registrato non scrivono nel database. Se modifichi `sessions` a mano dalla console di Neon, il bot
+   se ne accorge al primo uso successivo del database (es. un comando `/giornate`) o al riavvio.
 
 ### 3. Codice su GitHub
 Pubblica questa cartella in un repository GitHub (privato va benissimo).
