@@ -2263,7 +2263,8 @@ async def close_due_polls(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     """Job ricorrente: chiude i sondaggi delle giornate il cui orario di chiusura è passato.
 
     È tutto nel database (orario di inizio, closed_at): dopo un riavvio o un risveglio recupera da solo le
-    chiusure saltate."""
+    chiusure saltate. Gli orari restano in memoria (DB._open_polls): se non c'è niente da chiudere il giro non
+    interroga il database, che così può andare in pausa."""
     for s in await db(ctx).sessions_to_close(now_utc()):
         await _close_session(ctx, s)
 

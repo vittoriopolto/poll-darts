@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import asyncpg
@@ -163,17 +165,66 @@ def display_name(username: str | None, first: str | None, last: str | None, tag:
     return full or "?"
 
 
+# Neon mette in pausa il database dopo 5 minuti senza query (piano gratuito: ore di calcolo limitate).
+IDLE_CLOSE = 10  # secondi senza query dopo i quali una connessione viene chiusa
+SEEN_TTL = 24 * 3600  # secondi: per quanto non si riscrive nel DB un utente già salvato e invariato
+
+
+class _Pool:
+    """Il pool di asyncpg, più `used`: True se il DB è stato usato dopo l'ultima lettura dei sondaggi aperti.
+
+    Ogni modifica passa da qui, quindi finché `used` è False l'elenco in memoria è ancora valido."""
+
+    def __init__(self, raw: asyncpg.Pool):
+        self.raw = raw
+        self.used = True
+
+    @asynccontextmanager
+    async def acquire(self):
+        try:
+            async with self.raw.acquire() as con:
+                yield con
+        finally:  # alla fine: solo adesso le modifiche sono salvate e visibili
+            self.used = True
+
+    async def execute(self, query: str, *args):
+        async with self.acquire() as con:
+            return await con.execute(query, *args)
+
+    async def fetch(self, query: str, *args):
+        async with self.acquire() as con:
+            return await con.fetch(query, *args)
+
+    async def fetchrow(self, query: str, *args):
+        async with self.acquire() as con:
+            return await con.fetchrow(query, *args)
+
+    async def fetchval(self, query: str, *args):
+        async with self.acquire() as con:
+            return await con.fetchval(query, *args)
+
+    async def close(self) -> None:
+        await self.raw.close()
+
+
 class DB:
     def __init__(self, pool: asyncpg.Pool, close_minutes_before: int = 5):
-        self.pool = pool
+        self.pool = _Pool(pool)
         self.close_delta = timedelta(minutes=close_minutes_before)
+        self._open_starts: list[datetime] = []  # inizio delle giornate con sondaggi aperti (vedi _open_polls)
+        # utenti già salvati da questo processo: {id: (nomi, quando)} e {(chat, id): quando}
+        self._seen_users: dict[int, tuple[tuple, float]] = {}
+        self._seen_members: dict[tuple[int, int], float] = {}
 
     @classmethod
     async def connect(cls, dsn: str, close_minutes_before: int = 5) -> "DB":
         # statement_cache_size=0: compatibile anche con l'endpoint "pooler" (PgBouncer) di Neon.
-        pool = await asyncpg.create_pool(clean_dsn(dsn), min_size=1, max_size=5, statement_cache_size=0)
+        # min_size=0: nessuna connessione fissa. Si apre alla prima query e si chiude dopo IDLE_CLOSE secondi
+        # di inattività (non a ogni query: un comando ne fa molte di fila e riaprirla ogni volta lo rallenterebbe).
+        pool = await asyncpg.create_pool(clean_dsn(dsn), min_size=0, max_size=5, statement_cache_size=0,
+                                         max_inactive_connection_lifetime=IDLE_CLOSE)
         db = cls(pool, close_minutes_before)
-        async with pool.acquire() as con:
+        async with db.pool.acquire() as con:
             await con.execute(SCHEMA)
         return db
 
@@ -184,6 +235,13 @@ class DB:
 
     async def upsert_user(self, user_id: int, username: str | None, first: str | None,
                           last: str | None, chat_id: int | None = None, status: str | None = None) -> None:
+        """Salva l'utente (e la sua presenza nel gruppo). Se è già salvato e non è cambiato niente non tocca il DB:
+        altrimenti ogni messaggio scritto nel gruppo lo sveglierebbe."""
+        names, now = (username, first, last), monotonic()
+        seen, seen_at = self._seen_users.get(user_id, (None, 0.0))
+        if (status is None and seen == names and now - seen_at < SEEN_TTL
+                and (chat_id is None or now - self._seen_members.get((chat_id, user_id), -SEEN_TTL) < SEEN_TTL)):
+            return
         async with self.pool.acquire() as con:
             await con.execute(
                 """INSERT INTO users (user_id, username, first_name, last_name)
@@ -200,6 +258,9 @@ class DB:
                        SET last_seen = now(), status = COALESCE($3, group_members.status)""",
                     chat_id, user_id, status,
                 )
+        self._seen_users[user_id] = (names, now)
+        if chat_id is not None:
+            self._seen_members[chat_id, user_id] = now
 
     async def tag_enabled(self, user_id: int) -> bool:
         val = await self.pool.fetchval("SELECT tag_enabled FROM users WHERE user_id = $1", user_id)
@@ -611,13 +672,30 @@ class DB:
             "WITH d AS (DELETE FROM votes v USING matches m WHERE m.id = v.match_id AND m.session_id = $1 "
             "AND v.voted_at >= $2 RETURNING 1) SELECT count(*) FROM d", session_id, cutoff)
 
+    async def _open_polls(self) -> list[datetime]:
+        """Orari d'inizio delle giornate lanciate con i sondaggi ancora aperti.
+
+        I job ricorrenti lo chiedono di continuo, quindi sta in memoria: si rilegge dal DB solo se nel frattempo il
+        bot lo ha usato (e quindi è comunque già sveglio). Così, a bot fermo, Neon può andare in pausa."""
+        if self.pool.used:
+            self.pool.used = False  # prima della lettura: una modifica fatta durante la query la fa ripetere
+            try:
+                rows = await self.pool.raw.fetch(
+                    "SELECT starts_at FROM sessions WHERE launched_at IS NOT NULL AND closed_at IS NULL")
+            except BaseException:
+                self.pool.used = True
+                raise
+            self._open_starts = [r["starts_at"] for r in rows]
+        return self._open_starts
+
     async def open_polls_count(self) -> int:
         """Sessioni lanciate con i sondaggi ancora aperti."""
-        return await self.pool.fetchval(
-            "SELECT count(*) FROM sessions WHERE launched_at IS NOT NULL AND closed_at IS NULL")
+        return len(await self._open_polls())
 
     async def sessions_to_close(self, now: datetime) -> list[Session]:
         """Sessioni lanciate, con sondaggi ancora aperti e orario di chiusura già passato."""
+        if not any(start - self.close_delta <= now for start in await self._open_polls()):
+            return []
         rows = await self.pool.fetch(
             "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id FROM sessions "
             "WHERE launched_at IS NOT NULL AND closed_at IS NULL AND starts_at - $2::interval <= $1",
