@@ -8,6 +8,7 @@ import itertools
 import os
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -935,7 +936,8 @@ async def scenario_bracket():
     upd, rep = make_update(markups=markups)
     await h.cmd_matches(upd, make_ctx(bot, cfg, database, [str(sid)]))
     assert rep[-1] == "Aggiorno il tabellone?"
-    assert [b.callback_data for b in markups[-1].inline_keyboard[0]] == [f"ptb:{sid}:y", f"ptb:{sid}:n"]
+    assert [b.callback_data for b in markups[-1].inline_keyboard[0]] == [
+        f"ptb:{sid}:y", f"ptb:{sid}:light", f"ptb:{sid}:n"]
     bot.calls.clear()
     upd, edits = make_cb(f"ptb:{sid}:y")
     await h.cb_matches_bracket(upd, make_ctx(bot, cfg, database))
@@ -951,6 +953,39 @@ async def scenario_bracket():
     upd, edits = make_cb(f"ptg:{sid}:b")
     await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
     assert [c[0] for c in bot.calls] == ["photo"] and "Tabellone mandato" in edits[0]
+    # LIGHT: la scelta resta fino all'invio nel gruppo e alla mail
+    made, orig_png = [], h.images.bracket_image
+
+    def spy_png(title, subtitle, rounds, names, updated="", light=False):
+        made.append(light)
+        return orig_png(title, subtitle, rounds, names, updated, light)
+    h.images.bracket_image = spy_png
+    orig_send, h.mailer.send_image = h.mailer.send_image, AsyncMock()
+    try:
+        bot.calls.clear()
+        upd, edits = make_cb(f"ptb:{sid}:light")
+        await h.cb_matches_bracket(upd, make_ctx(bot, cfg, database))
+        assert [c[0] for c in bot.calls] == ["photo", "msg"]
+        kb = bot.calls[1][2]["reply_markup"].inline_keyboard
+        assert [b.callback_data for row in kb for b in row] == [
+            f"ptg:{sid}:lb:light", f"ptg:{sid}:l:light", f"ptg:{sid}:b:light", "ptg:no"]
+        upd, edits = make_cb(f"ptg:{sid}:b:light")
+        await h.cb_matches_to_group(upd, make_ctx(bot, cfg, database))
+        assert "Tabellone mandato" in edits[0]
+        await database.set_setting("bracket_emails", "a@x.it")
+        bot.calls.clear()
+        upd, edits = make_cb(f"ptb:{sid}:light")
+        await h.cb_matches_bracket(upd, make_ctx(bot, cfg, database))
+        assert [b.callback_data for b in bot.calls[1][2]["reply_markup"].inline_keyboard[0]] == [
+            f"pml:{sid}:y:light", f"pml:{sid}:n:light"]
+        bot.calls.clear()
+        upd, edits = make_cb(f"pml:{sid}:y:light")
+        await h.cb_matches_bracket_mail(upd, make_ctx(bot, cfg, database))
+        assert bot.calls[0][2]["reply_markup"].inline_keyboard[0][0].callback_data == f"ptg:{sid}:lb:light"
+        assert made == [True] * 4
+    finally:
+        h.images.bracket_image, h.mailer.send_image = orig_png, orig_send
+        await database.delete_setting("bracket_emails")
     # /aggiungi_mail: aggiunge, scarta i non validi, poi "Lo mando anche per mail?" dopo il tabellone
     upd, rep = make_update()
     await h.cmd_add_mail(upd, make_ctx(bot, cfg, database, ["a@x.it,", "B@Y.com", "boh", "a@x.it"]))

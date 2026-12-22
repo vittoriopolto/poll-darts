@@ -128,6 +128,9 @@ def parse_draw(text: str) -> tuple[str | None, list[Player]]:
     return title, players
 
 
+LIGHT_MIN_SIDE = 8  # tabellone LIGHT: partite per lato sotto cui non si scende
+
+
 def _find_result(p1: Player, p2: Player, matches) -> tuple[int, int | None, int | None] | None:
     """Cerca tra le partite salvate quella tra p1 e p2 (con vincitore). -> (vincitore 1/2, punti p1, punti p2)."""
     best, found = 0, None
@@ -175,10 +178,26 @@ def round_names(n_rounds: int) -> list[str]:
     return names
 
 
+def current_round(rounds: list[list[BMatch]]) -> int:
+    """Indice del turno in corso: il primo con partite ancora da giocare, o uno più avanti se ha già risultati
+    (così una partita rimasta senza risultato in un turno vecchio non blocca il tabellone)."""
+    first_open = next((i for i, r in enumerate(rounds) if any(m.winner is None for m in r)), len(rounds) - 1)
+    last_played = max((i for i, r in enumerate(rounds) if any(m.winner is not None for m in r)), default=0)
+    return max(first_open, last_played)
+
+
+def light_start(rounds: list[list[BMatch]]) -> int:
+    """Primo turno da mostrare nel tabellone LIGHT: quello in corso, ma tenendo sempre almeno LIGHT_MIN_SIDE
+    partite per lato (agli ottavi, quarti, semifinali e finale si vedono anche i turni prima)."""
+    big = [i for i, r in enumerate(rounds) if len(r) >= 2 * LIGHT_MIN_SIDE]
+    return min(current_round(rounds), big[-1] if big else 0)
+
+
 def progress(rounds: list[list[BMatch]]) -> tuple[int, int]:
     """(partite con risultato, partite totali)."""
     allm = [m for r in rounds for m in r]
     return sum(m.winner is not None for m in allm), len(allm)
 
 
-__all__ = ["Player", "BMatch", "parse_draw", "parse_player", "build_rounds", "round_names", "progress"]
+__all__ = ["Player", "BMatch", "parse_draw", "parse_player", "build_rounds", "round_names", "progress",
+           "current_round", "light_start"]

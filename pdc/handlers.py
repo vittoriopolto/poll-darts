@@ -600,7 +600,7 @@ HELP_ADMIN = (
     "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
     "/tabellone_imposta [<i>evento</i>] – incolla gli accoppiamenti del 1° turno (tabellone dell'evento)\n"
     "/tabellone [<i>evento</i>] – immagine del tabellone con i risultati salvati\n"
-    "/aggiungi_mail [<i>indirizzi</i>] – email a cui mandare il tabellone: dopo «Aggiorno il tabellone?» sì "
+    "/aggiungi_mail [<i>indirizzi</i>] – email a cui mandare il tabellone: dopo «Aggiorno il tabellone?» FULL o LIGHT "
     "il bot chiede se mandarlo anche per mail. Senza indirizzi mostra l'elenco (🗑 per togliere)\n"
     "/risultati_giornata <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
     "/risultati_giornata <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
@@ -1129,27 +1129,31 @@ async def cmd_matches(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await reply(update, "Nessun gruppo conosciuto: lancia <code>/partite</code> direttamente nel gruppo.")
         return
     if s.event_id and await db(ctx).get_bracket(s.event_id):
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🏆 Sì, aggiorna", callback_data=f"ptb:{s.id}:y"),
-                                    InlineKeyboardButton("No", callback_data=f"ptb:{s.id}:n")]])
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🏆 FULL", callback_data=f"ptb:{s.id}:y"),
+                                    InlineKeyboardButton("🔎 LIGHT", callback_data=f"ptb:{s.id}:light"),
+                                    InlineKeyboardButton("NO", callback_data=f"ptb:{s.id}:n")]])
         await reply(update, "Aggiorno il tabellone?", reply_markup=kb)
         return
     await reply(update, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, False))
 
 
-def _matches_group_kb(session_id: int, with_bracket: bool) -> InlineKeyboardMarkup:
+def _matches_group_kb(session_id: int, with_bracket: bool, light: bool = False) -> InlineKeyboardMarkup:
+    """light: il tabellone scelto è quello LIGHT, e va mandato così anche nel gruppo (":light" nei bottoni)."""
+    end = ":light" if light else ""
     if not with_bracket:
         return InlineKeyboardMarkup([[InlineKeyboardButton("📣 Sì, manda nel gruppo", callback_data=f"ptg:{session_id}"),
                                       InlineKeyboardButton("No", callback_data="ptg:no")]])
     return InlineKeyboardMarkup([
-        [InlineKeyboardButton("📣 Elenco + tabellone", callback_data=f"ptg:{session_id}:lb")],
-        [InlineKeyboardButton("📋 Solo elenco", callback_data=f"ptg:{session_id}:l"),
-         InlineKeyboardButton("🏆 Solo tabellone", callback_data=f"ptg:{session_id}:b")],
+        [InlineKeyboardButton("📣 Elenco + tabellone", callback_data=f"ptg:{session_id}:lb{end}")],
+        [InlineKeyboardButton("📋 Solo elenco", callback_data=f"ptg:{session_id}:l{end}"),
+         InlineKeyboardButton("🏆 Solo tabellone", callback_data=f"ptg:{session_id}:b{end}")],
         [InlineKeyboardButton("No", callback_data="ptg:no")],
     ])
 
 
 async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
-    """Dopo /partite in privato: "Aggiorno il tabellone?" sì -> anteprima immagine; poi chiede se mandare nel gruppo."""
+    """Dopo /partite in privato: "Aggiorno il tabellone?" FULL (y) o LIGHT -> anteprima immagine; poi chiede se
+    mandare nel gruppo."""
     q = update.callback_query
     if not is_admin(update, ctx):
         await q.answer("Solo admin", show_alert=True)
@@ -1162,10 +1166,11 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
         return
     chat_id = q.message.chat.id
     with_bracket = False
-    if ans == "y":
+    light = ans == "light"
+    if ans in ("y", "light"):
         await q.answer("Preparo il tabellone…")
         await q.edit_message_text("🏆 Tabellone aggiornato:")
-        made = await _bracket_png(ctx, s.event_id) if s.event_id else None
+        made = await _bracket_png(ctx, s.event_id, light) if s.event_id else None
         if made:
             png, caption = made
             await ctx.bot.send_photo(chat_id, png, caption=caption, parse_mode=ParseMode.HTML)
@@ -1173,8 +1178,10 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
             emails = await _bracket_emails(ctx)
             if emails:
                 n = len(emails)
-                kb = InlineKeyboardMarkup([[InlineKeyboardButton("📧 Sì, manda", callback_data=f"pml:{s.id}:y"),
-                                            InlineKeyboardButton("No", callback_data=f"pml:{s.id}:n")]])
+                end = ":light" if light else ""
+                kb = InlineKeyboardMarkup([[
+                    InlineKeyboardButton("📧 Sì, manda", callback_data=f"pml:{s.id}:y{end}"),
+                    InlineKeyboardButton("No", callback_data=f"pml:{s.id}:n{end}")]])
                 await ctx.bot.send_message(
                     chat_id, f"📧 Lo mando anche per mail? ({n} indirizz{'o' if n == 1 else 'i'}, vedi /aggiungi_mail)",
                     reply_markup=kb)
@@ -1184,7 +1191,7 @@ async def cb_matches_bracket(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     else:
         await q.answer()
         await q.edit_message_text("Ok, tabellone non aggiornato.")
-    await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, with_bracket))
+    await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, with_bracket, light))
 
 
 async def cb_matches_bracket_mail(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1193,7 +1200,8 @@ async def cb_matches_bracket_mail(update: Update, ctx: ContextTypes.DEFAULT_TYPE
     if not is_admin(update, ctx):
         await q.answer("Solo admin", show_alert=True)
         return
-    _, sid, ans = q.data.split(":")
+    _, sid, ans, *rest = q.data.split(":")
+    light = "light" in rest
     s = await db(ctx).get_session(int(sid))
     if not s:
         await q.answer()
@@ -1202,23 +1210,23 @@ async def cb_matches_bracket_mail(update: Update, ctx: ContextTypes.DEFAULT_TYPE
     chat_id = q.message.chat.id
     if ans == "y":
         await q.answer("Mando la mail…")
-        await q.edit_message_text("📧 " + await _send_bracket_mail(ctx, s.event_id))
+        await q.edit_message_text("📧 " + await _send_bracket_mail(ctx, s.event_id, light))
     else:
         await q.answer()
         await q.edit_message_text("Ok, niente mail.")
-    await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, True))
+    await ctx.bot.send_message(chat_id, "Le mando nel gruppo?", reply_markup=_matches_group_kb(s.id, True, light))
 
 
 async def _bracket_emails(ctx: ContextTypes.DEFAULT_TYPE) -> list[str]:
     return mailer.parse_saved(await db(ctx).get_setting(mailer.SETTING_KEY))
 
 
-async def _send_bracket_mail(ctx: ContextTypes.DEFAULT_TYPE, event_id: int | None) -> str:
+async def _send_bracket_mail(ctx: ContextTypes.DEFAULT_TYPE, event_id: int | None, light: bool = False) -> str:
     """Manda per mail l'immagine del tabellone agli indirizzi di /aggiungi_mail. Ritorna l'esito da mostrare."""
     emails = await _bracket_emails(ctx)
     if not emails:
         return "Nessun indirizzo: aggiungili con /aggiungi_mail."
-    made = await _bracket_png(ctx, event_id) if event_id else None
+    made = await _bracket_png(ctx, event_id, light) if event_id else None
     if not made:
         return "Nessun tabellone per questo evento."
     png, caption = made
@@ -1313,6 +1321,7 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
     parts = q.data.split(":")
     arg = parts[1]
     what = parts[2] if len(parts) > 2 else "l"  # l = elenco, b = tabellone, lb = tutti e due
+    light = "light" in parts[3:]
     s = await db(ctx).get_session(int(arg)) if arg.isdigit() else None
     if not s:
         await q.answer()
@@ -1331,7 +1340,7 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
                                        disable_web_page_preview=True, **topic)
             sent.append("Elenco partite")
         if "b" in what and s.event_id:
-            made = await _bracket_png(ctx, s.event_id)
+            made = await _bracket_png(ctx, s.event_id, light)
             if made:
                 await ctx.bot.send_photo(group, made[0], caption=made[1], parse_mode=ParseMode.HTML, **topic)
                 sent.append("tabellone" if sent else "Tabellone")
@@ -1344,8 +1353,11 @@ async def cb_matches_to_group(update: Update, ctx: ContextTypes.DEFAULT_TYPE) ->
 
 # ---------------------------------------------------------------- tabellone
 
-async def _bracket_png(ctx: ContextTypes.DEFAULT_TYPE, event_id: int) -> tuple[bytes, str] | None:
-    """Immagine del tabellone dell'evento con i risultati salvati, e la didascalia. None se non c'è tabellone."""
+async def _bracket_png(ctx: ContextTypes.DEFAULT_TYPE, event_id: int,
+                       light: bool = False) -> tuple[bytes, str] | None:
+    """Immagine del tabellone dell'evento con i risultati salvati, e la didascalia. None se non c'è tabellone.
+
+    light: solo dal turno in corso in poi (vedi bracket.light_start), con caselle e scritte più grandi."""
     d = db(ctx)
     saved = await d.get_bracket(event_id)
     if not saved:
@@ -1359,8 +1371,11 @@ async def _bracket_png(ctx: ContextTypes.DEFAULT_TYPE, event_id: int) -> tuple[b
     title = title or ev_name or "Tabellone"
     subtitle = f"TABELLONE · {ev_name}" if ev_name and ev_name.casefold() != title.casefold() else "TABELLONE"
     updated = f"aggiornato {datetime.now(cfg(ctx).tz):%d/%m %H:%M} · risultati {done}/{total}"
-    png = await asyncio.to_thread(images.bracket_image, title, subtitle, rounds,
-                                  bracket.round_names(len(rounds)), updated)
+    names = bracket.round_names(len(rounds))
+    if light:
+        start = bracket.light_start(rounds)
+        rounds, names = rounds[start:], names[start:]
+    png = await asyncio.to_thread(images.bracket_image, title, subtitle, rounds, names, updated, light)
     return png, f"🏆 <b>{escape(title)}</b> · tabellone ({done}/{total} risultati)"
 
 
