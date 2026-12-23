@@ -1,5 +1,6 @@
 """Live score: lettura della fonte PDC e messaggio a ogni set."""
 import asyncio
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace as NS
 
 import pytest
@@ -8,6 +9,7 @@ from telegram.ext import Application
 
 from pdc import handlers as h
 from pdc import live, pdcapi
+from pdc.db import Match, Session
 
 GROUP, ADMIN = -100, 7
 
@@ -24,7 +26,7 @@ def M(mid, sh, sa, playing=True):
     return live.LiveMatch(mid, "Luke Woodhouse", "Man lok Leung", (sh, sa), playing)
 
 
-CALENDAR = {"data": {"attributes": {"stages": [{"fixtures": [
+CALENDAR = {"data": {"attributes": {"stages": [{"numberOfSets": 5, "fixtures": [
     {"fixtureID": "1", "participant1": {"firstName": "Luke", "lastName": "Woodhouse", "countryCode": "GB-ENG"},
      "participant2": {"firstName": "Man Lok", "lastName": "Leung", "countryCode": "HK"}},
     {"fixtureID": "2", "participant1": None, "participant2": None}]}]}}}
@@ -51,11 +53,51 @@ def test_message():
     assert "Woodhouse <b>1 - 0</b> Man lok" in live.message(M("1", 1, 0), {})  # senza calendario
 
 
+def test_message_winner():
+    names = live.parse_names(CALENDAR)
+    # al terzo set su 5 è finita, anche se la PDC non l'ha ancora chiusa
+    assert live.message(M("1", 1, 3), names) == (
+        "🏁 <b>Partita finita</b>\nLuke Woodhouse 🏴󠁧󠁢󠁥󠁮󠁧󠁿 <b>1 - 3</b> 🇭🇰 Man Lok Leung\n🏆 Vince <b>🇭🇰 Man Lok Leung</b>")
+    final = {"1": live.Info("A", "B", 7)}  # finale: servono 7 set
+    assert live.winner(M("1", 6, 3), final) is None and live.winner(M("1", 7, 3), final) == "A"
+    assert live.winner(M("1", 2, 1, False), names) is None  # ritiro
+    # senza calendario decide lo stato PDC
+    assert live.winner(M("1", 3, 1), {}) is None and live.winner(M("1", 3, 1, False), {}) == "Luke Woodhouse"
+
+
 def test_new_sets():
     seen = {"1": (1, 0), "2": (2, 1)}
     # "2" corretta all'indietro: riallineata senza annuncio; "3" mai vista: 0-0 di partenza
     got = live.new_sets(seen, [M("1", 1, 1), M("2", 1, 1), M("3", 0, 0), M("4", 1, 0)])
     assert [m.id for m in got] == ["1", "4"] and seen["2"] == (1, 1)
+
+
+NOW = datetime.now(timezone.utc)
+
+
+class GamesDB:
+    """Giornate finte: #1 di oggi (giocatori invertiti rispetto alla PDC), #2 non lanciata, #3 vecchia."""
+
+    def __init__(self):
+        self.sessions = [Session(i, f"G{i}", NOW - timedelta(hours=h), 7, GROUP, la, None, None)
+                         for i, h, la in ((1, 2, NOW), (2, 2, None), (3, 24 * 9, NOW))]
+        self.matches = {i: [Match(i * 10, i, 1, "🇭🇰 Leung M.", "🏴 Luke Woodhouse", "p", 1, None),
+                            Match(i * 10 + 1, i, 2, "Heta", "Chisnall", "p", 1, None)] for i in (1, 2, 3)}
+        self.saved = []
+
+    async def list_sessions(self, *a, **kw):
+        return self.sessions
+
+    async def get_session(self, sid):
+        return self.sessions[sid - 1]
+
+    async def get_matches(self, sid):
+        return self.matches[sid]
+
+    async def set_winner(self, mid, w, s1, s2):
+        self.saved.append((mid, w, s1, s2))
+        m = next(m for ms in self.matches.values() for m in ms if m.id == mid)
+        m.winner, m.score1, m.score2 = w, s1, s2
 
 
 class Bot:
@@ -77,6 +119,7 @@ def run(monkeypatch):
     async def names():
         return live.parse_names(CALENDAR)
     monkeypatch.setattr(live, "fetch_names", names)
+    data["db"] = GamesDB()
 
     def tick(answer):
         async def fetch():
@@ -87,7 +130,7 @@ def run(monkeypatch):
         before = len(bot.sent)
         asyncio.run(h.live_tick(ctx))
         return bot.sent[before:]
-    return NS(tick=tick, bot=bot, ctx=ctx)
+    return NS(tick=tick, bot=bot, ctx=ctx, games=data["db"])
 
 
 def test_tick_one_message_per_set(run):
@@ -96,7 +139,10 @@ def test_tick_one_message_per_set(run):
     (chat, text, kw), = run.tick([M("1", 1, 1)])
     assert chat == GROUP and "<b>1 - 1</b>" in text and "message_thread_id" not in kw  # topic generale
     assert run.tick(pdcapi.FetchError("giù")) == []
-    assert len(run.tick([M("1", 3, 1, False)])) == 1  # ultimo set, partita finita
+    private, (chat, text, _) = run.tick([M("1", 3, 1)])  # ultimo set: un messaggio nel gruppo, con il vincitore
+    assert chat == GROUP and "🏆 Vince <b>Luke Woodhouse" in text
+    assert private[0] == ADMIN and "Risultato salvato in <b>#1 G1" in private[1]
+    assert run.games.saved == [(10, 2, 1, 3)]  # solo la giornata di oggi, nell'ordine dei giocatori del bot
     assert run.tick([M("1", 3, 1, False)]) == []
 
 
@@ -106,6 +152,30 @@ def test_tick_retries_and_warns_admin_once(run):
     assert [c for c, *_ in run.tick([M("1", 1, 0)])] == [ADMIN]
     assert run.tick([M("1", 1, 0)]) == []
     assert [c for c, *_ in run.tick([M("1", 1, 0)])] == [GROUP]
+
+
+def test_result_already_there_is_kept(run):
+    run.tick([M("1", 2, 0)])
+    run.games.matches[1][0].winner = 1
+    assert [c for c, *_ in run.tick([M("1", 3, 0)])] == [GROUP] and run.games.saved == []
+
+
+def test_result_saved_once_and_session_complete(run):
+    run.tick([M("1", 2, 0)])
+    run.games.matches[1][1].winner = 1
+    run.bot.errors = [BadRequest("TOPIC_CLOSED")]
+    texts = [t for _, t, _ in run.tick([M("1", 3, 0)])]
+    assert "salvato" in texts[0] and "Fatto! Tutte le 2 partite" in texts[1] and "non inviato" in texts[2]
+    assert [c for c, *_ in run.tick([M("1", 3, 0)])] == [GROUP] and len(run.games.saved) == 1
+
+
+def test_result_unknown_match_or_db_down(run):
+    run.tick([M("1", 2, 0), M("5", 0, 0)])
+    run.games.matches[1] = []
+    assert "non la trovo" in run.tick([M("1", 3, 0)])[0][1]
+    run.games.list_sessions = None  # database giù: il gruppo riceve comunque il messaggio
+    warn, group = run.tick([M("1", 3, 0), M("5", 3, 0, False)])
+    assert "/leggi_risultati" in warn[1] and group[0] == GROUP
 
 
 def test_tick_timeout_is_not_repeated(run):
