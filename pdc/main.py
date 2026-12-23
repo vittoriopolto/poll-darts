@@ -42,6 +42,7 @@ async def on_startup(app: Application, cfg: Config) -> None:
     app.bot_data["db"] = await DB.connect(cfg.database_url, cfg.close_minutes_before)
     # tema delle immagini scelto con /tema (resta salvato nel DB)
     images.set_theme(await app.bot_data["db"].get_setting("theme") or "classico")
+    await handlers.resume_live(app)
     if not cfg.admin_ids:
         log.warning("ADMIN_IDS vuoto: nessuno potrà usare i comandi admin. Usa /mio_id per scoprire il tuo ID.")
     try:

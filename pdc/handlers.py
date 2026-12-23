@@ -23,7 +23,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring, version
+from . import bracket, images, live, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring, version
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -607,6 +607,8 @@ HELP_ADMIN = (
     "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
     "/leggi_risultati [<i>id</i>] – legge dal sito PDC i risultati mancanti delle giornate con i sondaggi lanciati "
     "(o solo di quella), domande extra comprese (+180, AVG, chiusura), e li salva con ✅ (o tocca 🎯 in /giornate)\n"
+    "/start_poll – live score: a ogni set vinto scrive il punteggio nella chat generale del gruppo · "
+    "/stop_poll – lo spegne\n"
     "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della giornata (o tocca 🔎 in /giornate)\n"
     "📋 <i>incolla in chat i risultati copiati da diretta.it</i> – il bot li abbina alle partite e li salva con ✅\n"
     "📷 <i>manda uno o più screenshot di diretta.it</i> – partite finite: propone i risultati da salvare; "
@@ -5402,6 +5404,136 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- registrazione
 
+# ---------------------------------------------------------------- live score nel gruppo
+# /start_poll legge i punteggi PDC ogni live.INTERVAL secondi e a ogni set vinto scrive nel topic generale.
+# Il giro non usa mai il database (che deve poter andare in pausa): lo stato sta in bot_data. Nel DB si salva solo
+# che è acceso, per ripartire da solo dopo un riavvio del bot.
+
+LIVE_KEY = "live_poll"  # bot_settings: "<chat del gruppo>:<admin da avvisare>"
+LIVE_JOB = "live_poll"
+
+
+async def _live_names(ctx: ContextTypes.DEFAULT_TYPE, matches: list[live.LiveMatch]) -> live.Names:
+    """Nomi e bandiere, scaricati solo se manca una delle partite; senza calendario restano i nomi della fonte live."""
+    names = ctx.application.bot_data.setdefault("live_names", {})
+    if any(m.id not in names for m in matches):
+        try:
+            names.update(await live.fetch_names())
+        except pdcapi.FetchError:
+            pass
+    return names
+
+
+async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    group, admin = ctx.job.data
+    data = ctx.application.bot_data
+    try:
+        matches = await live.fetch_live()
+    except pdcapi.FetchError:  # già nel log: si riprova al prossimo giro
+        return
+    seen = data.get("live_seen")
+    if seen is None:  # prima lettura: i set già giocati non si annunciano
+        data["live_seen"] = {m.id: m.sets for m in matches}
+        return
+    news = live.new_sets(seen, matches)
+    if not news:
+        return
+    names = await _live_names(ctx, news)
+    for m in news:
+        if ctx.job.removed:  # /stop_poll arrivato nel frattempo
+            return
+        try:
+            await ctx.bot.send_message(group, live.message(m, names), parse_mode=ParseMode.HTML)
+        except TimedOut:  # di solito Telegram l'ha pubblicato lo stesso: riprovare farebbe un doppione
+            log.warning("live score %s: timeout di Telegram", m.id)
+        except TelegramError as e:  # non segnato come visto: si riprova al prossimo giro
+            log.warning("live score %s non inviato: %s", m.id, e)
+            if not data.get("live_error_told"):
+                data["live_error_told"] = True
+                try:
+                    await ctx.bot.send_message(admin, "⚠️ Live score non inviato nel gruppo, continuo a riprovare."
+                                               + escape(send_error_hint(e)), parse_mode=ParseMode.HTML)
+                except TelegramError:
+                    pass
+            continue
+        data["live_error_told"] = False
+        seen[m.id] = m.sets
+
+
+def _stop_live_jobs(app: Application) -> bool:
+    jobs = app.job_queue.get_jobs_by_name(LIVE_JOB)
+    for j in jobs:
+        j.schedule_removal()
+    return bool(jobs)
+
+
+def _start_live_job(app: Application, group: int, admin: int, seen: dict | None) -> None:
+    _stop_live_jobs(app)
+    app.bot_data["live_seen"] = seen
+    app.bot_data["live_error_told"] = False
+    app.job_queue.run_repeating(live_tick, interval=live.INTERVAL, first=live.INTERVAL if seen is not None else 1,
+                                name=LIVE_JOB, data=(group, admin))
+
+
+async def resume_live(app: Application) -> None:
+    """All'avvio del bot: riaccende il live score se era acceso."""
+    value = await app.bot_data["db"].get_setting(LIVE_KEY)
+    if value:
+        group, _, admin = value.partition(":")
+        _start_live_job(app, int(group), int(admin), None)
+
+
+async def _live_reply(update: Update, ctx: ContextTypes.DEFAULT_TYPE, text: str) -> None:
+    """Risposta all'admin: in privato; se il comando è nel gruppo lo cancella e scrive in privato."""
+    chat = update.effective_chat
+    if chat.type == ChatType.PRIVATE:
+        await reply(update, text)
+        return
+    try:
+        await update.effective_message.delete()
+    except TelegramError:
+        pass
+    try:
+        await ctx.bot.send_message(update.effective_user.id, text, parse_mode=ParseMode.HTML)
+    except (Forbidden, BadRequest):  # admin anonimo o chat privata mai aperta col bot
+        await ctx.bot.send_message(chat.id, text, parse_mode=ParseMode.HTML, **here_kw(update))
+
+
+async def cmd_start_poll(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/start_poll (admin): da ora a ogni set vinto il bot scrive il punteggio nel topic generale del gruppo."""
+    if not is_admin(update, ctx):
+        return
+    chat = update.effective_chat
+    group = await db(ctx).last_group_chat() if chat.type == ChatType.PRIVATE else chat.id
+    if group is None:
+        await _live_reply(update, ctx, "Nessun gruppo conosciuto: scrivi <code>/start_poll</code> nel gruppo.")
+        return
+    try:
+        matches = await live.fetch_live()
+    except pdcapi.FetchError:
+        await _live_reply(update, ctx, "⚠️ I punteggi live PDC non rispondono: live score non avviato, "
+                                       "riprova tra poco.")
+        return
+    admin = update.effective_user.id
+    await db(ctx).set_setting(LIVE_KEY, f"{group}:{admin}")
+    _start_live_job(ctx.application, group, admin, {m.id: m.sets for m in matches})
+    playing = [m for m in matches if m.playing]
+    names = await _live_names(ctx, playing)
+    now = "\n".join(live.line(m, names) for m in playing) or "nessuna partita"
+    await _live_reply(update, ctx, f"🟢 <b>Live score acceso</b>: leggo i punteggi ogni {live.INTERVAL} secondi e a "
+                                   f"ogni set scrivo nella chat generale del gruppo.\n\nIn corso adesso:\n{now}\n\n"
+                                   "Per spegnerlo: /stop_poll")
+
+
+async def cmd_stop_poll(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/stop_poll (admin): spegne il live score."""
+    if not is_admin(update, ctx):
+        return
+    was_on = _stop_live_jobs(ctx.application)
+    await db(ctx).delete_setting(LIVE_KEY)
+    await _live_reply(update, ctx, "🔴 <b>Live score spento</b>." if was_on else "Il live score era già spento.")
+
+
 def setup(app: Application) -> None:
     private = filters.ChatType.PRIVATE
     # Il bottone "Salva" è nell'ultimo messaggio della conversazione: per_message non serve.
@@ -5517,6 +5649,8 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
     app.add_handler(CommandHandler("leggi_risultati", cmd_pdc_results))
+    app.add_handler(CommandHandler("start_poll", cmd_start_poll))
+    app.add_handler(CommandHandler("stop_poll", cmd_stop_poll))
     app.add_handler(CallbackQueryHandler(cb_pdc_results_answer, pattern=r"^pd(ok|no):"))
     app.add_handler(CallbackQueryHandler(cb_lookup_match, pattern=r"^lr:"))
     app.add_handler(CallbackQueryHandler(cb_lookup_match_answer, pattern=r"^l(ok|no):"))
@@ -5571,6 +5705,8 @@ BOT_COMMANDS_PRIVATE = [
     ("aggiungi_mail", "Email a cui mandare il tabellone aggiornato"),
     ("risultati_giornata", "Inserisci i risultati: /risultati_giornata id"),
     ("risultato_partita", "Risultato di una partita: /risultato_partita id"),
+    ("start_poll", "Live score nel gruppo a ogni set"),
+    ("stop_poll", "Spegni il live score"),
     ("aggiungi_winner", "Sondaggio vince l'evento: /aggiungi_winner id"),
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica di un evento"),
