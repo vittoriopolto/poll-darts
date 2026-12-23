@@ -117,22 +117,22 @@ def new_sets(seen: dict[str, Score], matches: list[LiveMatch]) -> list[LiveMatch
     return out
 
 
-def _info(m: LiveMatch, names: Names) -> Info:
+def info(m: LiveMatch, names: Names) -> Info:
     return names.get(m.id) or Info(m.home, m.away)
 
 
 def winner(m: LiveMatch, names: Names) -> str | None:
     """Vincitore se la partita è finita: raggiunti i set previsti dal turno oppure, se non si conoscono, quando la
     PDC la segna finita. Chi si ferma prima (ritiro) non viene dichiarato vincitore."""
-    info = _info(m, names)
-    if m.sets[0] == m.sets[1] or (max(m.sets) < info.to_win if info.to_win else m.playing):
+    i = info(m, names)
+    if m.sets[0] == m.sets[1] or (max(m.sets) < i.to_win if i.to_win else m.playing):
         return None
-    return info.home if m.sets[0] > m.sets[1] else info.away
+    return i.home if m.sets[0] > m.sets[1] else i.away
 
 
 def line(m: LiveMatch, names: Names) -> str:
-    info = _info(m, names)
-    return f"{escape(info.home)} <b>{m.sets[0]} - {m.sets[1]}</b> {escape(info.away)}"
+    i = info(m, names)
+    return f"{escape(i.home)} <b>{m.sets[0]} - {m.sets[1]}</b> {escape(i.away)}"
 
 
 def message(m: LiveMatch, names: Names) -> str:

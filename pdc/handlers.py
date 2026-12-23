@@ -607,7 +607,8 @@ HELP_ADMIN = (
     "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
     "/leggi_risultati [<i>id</i>] – legge dal sito PDC i risultati mancanti delle giornate con i sondaggi lanciati "
     "(o solo di quella), domande extra comprese (+180, AVG, chiusura), e li salva con ✅ (o tocca 🎯 in /giornate)\n"
-    "/start_poll – live score: a ogni set vinto scrive il punteggio nella chat generale del gruppo · "
+    "/start_poll – live score: a ogni set vinto scrive il punteggio nella chat generale del gruppo e a fine partita "
+    "salva il risultato · "
     "/stop_poll – lo spegne\n"
     "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della giornata (o tocca 🔎 in /giornate)\n"
     "📋 <i>incolla in chat i risultati copiati da diretta.it</i> – il bot li abbina alle partite e li salva con ✅\n"
@@ -5406,8 +5407,8 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- live score nel gruppo
 # /start_poll legge i punteggi PDC ogni live.INTERVAL secondi e a ogni set vinto scrive nel topic generale.
-# Il giro non usa mai il database (che deve poter andare in pausa): lo stato sta in bot_data. Nel DB si salva solo
-# che è acceso, per ripartire da solo dopo un riavvio del bot.
+# Il giro a vuoto non usa mai il database (che deve poter andare in pausa): lo stato sta in bot_data. Nel DB si
+# salvano solo i risultati delle partite finite e che è acceso, per ripartire da solo dopo un riavvio del bot.
 
 LIVE_KEY = "live_poll"  # bot_settings: "<chat del gruppo>:<admin da avvisare>"
 LIVE_JOB = "live_poll"
@@ -5422,6 +5423,43 @@ async def _live_names(ctx: ContextTypes.DEFAULT_TYPE, matches: list[live.LiveMat
         except pdcapi.FetchError:
             pass
     return names
+
+
+LIVE_SAVE_WINDOW = timedelta(hours=36)  # giornate in cui cercare la partita appena finita
+
+
+async def _save_live_result(ctx: ContextTypes.DEFAULT_TYPE, m: live.LiveMatch, info: live.Info, admin: int) -> None:
+    """Partita finita: salva vincitore e set come /risultati_giornata e avvisa l'admin in privato.
+
+    Un risultato già inserito non si tocca. Le domande extra restano a /leggi_risultati (statistiche definitive)."""
+    d = db(ctx)
+    fixture = pdcapi.Fixture(m.id, info.home, info.away, *m.sets)
+    now = now_utc()
+    done, known = [], False
+    for s in await d.list_sessions(30, by_start=True):
+        if not s.launched_at or not now - LIVE_SAVE_WINDOW <= s.starts_at <= now:
+            continue
+        matches = await d.get_matches(s.id)
+        games = {g.id: g for g in matches if not g.options}
+        for mid, (_, found, _) in pdcapi.match_fixtures(list(games.values()), [fixture]).items():
+            known = True
+            if games[mid].winner is None:
+                await d.set_winner(mid, found.winner, found.score1, found.score2)
+                done.append((s, _found_text(games[mid], found)))
+    if not done:
+        if not known:
+            await ctx.bot.send_message(admin, f"⚠️ {escape(fixture.line)}: partita finita, ma non la trovo nelle "
+                                              "giornate lanciate, quindi non ho salvato il risultato.",
+                                       parse_mode=ParseMode.HTML)
+        return
+    for s, text in done:
+        matches = await d.get_matches(s.id)
+        extras = any(x.is_extra and x.winner is None for x in matches)
+        await ctx.bot.send_message(admin, f"💾 Risultato salvato in <b>#{s.id} {escape(s.name)}</b>\n{text}"
+                                   + (f"\n\nPer le domande extra: /leggi_risultati {s.id}" if extras else ""),
+                                   parse_mode=ParseMode.HTML)
+        if not _missing_any(matches):
+            await _ask_next(ctx, admin, s.id, "m", 0)  # giornata completa: riepilogo e 📣 Pubblica
 
 
 async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5442,6 +5480,18 @@ async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     for m in news:
         if ctx.job.removed:  # /stop_poll arrivato nel frattempo
             return
+        saved = data.setdefault("live_saved", set())  # se l'invio nel gruppo si ripete, il risultato no
+        if live.winner(m, names) and m.id not in saved:
+            saved.add(m.id)
+            try:
+                await _save_live_result(ctx, m, live.info(m, names), admin)
+            except Exception:  # il messaggio nel gruppo esce comunque
+                log.exception("live score %s: salvataggio del risultato", m.id)
+                try:
+                    await ctx.bot.send_message(admin, "⚠️ Live score: problema nel salvare un risultato, "
+                                                      "controlla con /leggi_risultati")
+                except TelegramError:
+                    pass
         try:
             await ctx.bot.send_message(group, live.message(m, names), parse_mode=ParseMode.HTML)
         except TimedOut:  # di solito Telegram l'ha pubblicato lo stesso: riprovare farebbe un doppione
