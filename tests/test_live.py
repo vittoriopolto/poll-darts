@@ -24,7 +24,7 @@ def M(mid, sh, sa, playing=True):
     return live.LiveMatch(mid, "Luke Woodhouse", "Man lok Leung", (sh, sa), playing)
 
 
-CALENDAR = {"data": {"attributes": {"stages": [{"fixtures": [
+CALENDAR = {"data": {"attributes": {"stages": [{"numberOfSets": 5, "fixtures": [
     {"fixtureID": "1", "participant1": {"firstName": "Luke", "lastName": "Woodhouse", "countryCode": "GB-ENG"},
      "participant2": {"firstName": "Man Lok", "lastName": "Leung", "countryCode": "HK"}},
     {"fixtureID": "2", "participant1": None, "participant2": None}]}]}}}
@@ -49,6 +49,18 @@ def test_message():
     assert live.message(M("1", 1, 0), names) == (
         "🟢 <b>Live score</b>\nLuke Woodhouse 🏴󠁧󠁢󠁥󠁮󠁧󠁿 <b>1 - 0</b> 🇭🇰 Man Lok Leung")
     assert "Woodhouse <b>1 - 0</b> Man lok" in live.message(M("1", 1, 0), {})  # senza calendario
+
+
+def test_message_winner():
+    names = live.parse_names(CALENDAR)
+    # al terzo set su 5 è finita, anche se la PDC non l'ha ancora chiusa
+    assert live.message(M("1", 1, 3), names) == (
+        "🏁 <b>Partita finita</b>\nLuke Woodhouse 🏴󠁧󠁢󠁥󠁮󠁧󠁿 <b>1 - 3</b> 🇭🇰 Man Lok Leung\n🏆 Vince <b>🇭🇰 Man Lok Leung</b>")
+    final = {"1": live.Info("A", "B", 7)}  # finale: servono 7 set
+    assert live.winner(M("1", 6, 3), final) is None and live.winner(M("1", 7, 3), final) == "A"
+    assert live.winner(M("1", 2, 1, False), names) is None  # ritiro
+    # senza calendario decide lo stato PDC
+    assert live.winner(M("1", 3, 1), {}) is None and live.winner(M("1", 3, 1, False), {}) == "Luke Woodhouse"
 
 
 def test_new_sets():
@@ -96,7 +108,8 @@ def test_tick_one_message_per_set(run):
     (chat, text, kw), = run.tick([M("1", 1, 1)])
     assert chat == GROUP and "<b>1 - 1</b>" in text and "message_thread_id" not in kw  # topic generale
     assert run.tick(pdcapi.FetchError("giù")) == []
-    assert len(run.tick([M("1", 3, 1, False)])) == 1  # ultimo set, partita finita
+    (_, text, _), = run.tick([M("1", 3, 1)])  # ultimo set: un solo messaggio, con il vincitore
+    assert "🏆 Vince <b>Luke Woodhouse" in text
     assert run.tick([M("1", 3, 1, False)]) == []
 
 

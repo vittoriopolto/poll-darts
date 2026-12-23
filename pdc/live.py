@@ -3,7 +3,7 @@
 Una sola GET restituisce tutte le partite del torneo iniziate o finite. Non è un'API documentata: può cambiare
 senza preavviso, quindi le partite che non si riescono a leggere vengono saltate.
 
-Nomi scritti bene e nazionalità arrivano dal calendario del torneo (pdcapi.TOURNAMENTS_URL), con lo stesso ID partita.
+Nomi scritti bene, nazionalità e set previsti dal turno arrivano dal calendario del torneo (pdcapi.TOURNAMENTS_URL), con lo stesso ID partita.
 """
 from __future__ import annotations
 
@@ -22,7 +22,6 @@ LIVE_URL = ("https://firestore.googleapis.com/v1/projects/professional-darts-cor
             "/documents/tournaments/{}/matches?pageSize=300")
 
 Score = tuple[int, int]
-Names = dict[str, tuple[str, str]]  # ID partita -> ("Luke Littler 🏴", "🇳🇱 Christian Kist")
 
 
 @dataclass(frozen=True)
@@ -32,6 +31,17 @@ class LiveMatch:
     away: str
     sets: Score
     playing: bool
+
+
+@dataclass(frozen=True)
+class Info:
+    """Dati di una partita dal calendario del torneo."""
+    home: str  # "Luke Littler 🏴"
+    away: str  # "🇳🇱 Christian Kist"
+    to_win: int | None = None  # set per vincere: 3 al 1° turno del Mondiale, 7 in finale
+
+
+Names = dict[str, Info]  # ID partita -> dati
 
 
 def _value(v: dict):
@@ -74,12 +84,14 @@ def flag(code: str | None) -> str:
 def parse_names(data: dict) -> Names:
     out = {}
     for st in ((data or {}).get("data") or {}).get("attributes", {}).get("stages") or []:
+        best_of = st.get("numberOfSets")
+        to_win = best_of // 2 + 1 if isinstance(best_of, int) and best_of > 0 else None
         for f in st.get("fixtures") or []:
             p1, p2 = f.get("participant1") or {}, f.get("participant2") or {}
             n1, n2 = pdcapi._name(p1), pdcapi._name(p2)
             if n1 and n2:
-                out[str(f.get("fixtureID"))] = (f"{n1} {flag(p1.get('countryCode'))}".strip(),
-                                                f"{flag(p2.get('countryCode'))} {n2}".strip())
+                out[str(f.get("fixtureID"))] = Info(f"{n1} {flag(p1.get('countryCode'))}".strip(),
+                                                f"{flag(p2.get('countryCode'))} {n2}".strip(), to_win)
     return out
 
 
@@ -105,10 +117,26 @@ def new_sets(seen: dict[str, Score], matches: list[LiveMatch]) -> list[LiveMatch
     return out
 
 
+def _info(m: LiveMatch, names: Names) -> Info:
+    return names.get(m.id) or Info(m.home, m.away)
+
+
+def winner(m: LiveMatch, names: Names) -> str | None:
+    """Vincitore se la partita è finita: raggiunti i set previsti dal turno oppure, se non si conoscono, quando la
+    PDC la segna finita. Chi si ferma prima (ritiro) non viene dichiarato vincitore."""
+    info = _info(m, names)
+    if m.sets[0] == m.sets[1] or (max(m.sets) < info.to_win if info.to_win else m.playing):
+        return None
+    return info.home if m.sets[0] > m.sets[1] else info.away
+
+
 def line(m: LiveMatch, names: Names) -> str:
-    home, away = names.get(m.id, (m.home, m.away))
-    return f"{escape(home)} <b>{m.sets[0]} - {m.sets[1]}</b> {escape(away)}"
+    info = _info(m, names)
+    return f"{escape(info.home)} <b>{m.sets[0]} - {m.sets[1]}</b> {escape(info.away)}"
 
 
 def message(m: LiveMatch, names: Names) -> str:
+    who = winner(m, names)
+    if who:
+        return f"🏁 <b>Partita finita</b>\n{line(m, names)}\n🏆 Vince <b>{escape(who)}</b>"
     return f"🟢 <b>Live score</b>\n{line(m, names)}"
