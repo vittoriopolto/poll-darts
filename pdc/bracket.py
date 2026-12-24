@@ -43,6 +43,7 @@ class BMatch:
     s1: int | None = None
     s2: int | None = None
     winner: int | None = None  # 1 / 2, None = da giocare
+    when: str = ""  # data e ora, solo da giocare: "Dom 27/12 · 13:45" (vedi schedule.set_bracket_dates)
 
     def winner_player(self) -> Player | None:
         return {1: self.p1, 2: self.p2}.get(self.winner)

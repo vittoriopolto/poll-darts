@@ -11,7 +11,8 @@ import logging
 import time
 import warnings
 import zipfile
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from html import escape
 from html import unescape as html_unescape
 
@@ -23,7 +24,7 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, live, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, scoring, version
+from . import bracket, images, live, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, schedule, scoring, version
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -593,6 +594,8 @@ HELP_ADMIN = (
     "indicata), voti per sondaggio, giornate pronte da lanciare, risultati da inserire, evento e numeri generali. "
     "Se lo scrivi nel gruppo il comando sparisce e la risposta arriva in privato\n"
     "/crea_giornata – crea una giornata (nome, partite, orario)\n"
+    "/giornate_pdc – legge dal calendario PDC le partite ancora da giocare e crea le giornate, una per giorno, con "
+    "l'orario di ogni partita; rilanciato, aggiunge le partite nuove e aggiorna gli orari cambiati\n"
     "/notifica [<i>id</i>] – rimanda in privato l'avviso «sondaggi pubblicati» a chi ha attivato 🔔 "
     "(default: l'ultima giornata lanciata)\n"
     "/giornate – ultime giornate con le partite e i loro ID; 👀 nasconde una giornata dall'elenco, "
@@ -888,6 +891,142 @@ async def new_session_cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> 
     return ConversationHandler.END
 
 
+# ---------------------------------------------------------------- /giornate_pdc: giornate dal calendario PDC
+
+@dataclass
+class _PdcDay:
+    """Un giorno di gioco con partite che mancano nel bot."""
+    day: date
+    title: str
+    new: list[schedule.Slot]
+    session: Session | None = None  # giornata di quel giorno non ancora lanciata: le partite si aggiungono lì
+
+
+async def _pdc_days(ctx: ContextTypes.DEFAULT_TYPE, ev: Event) -> tuple[list[_PdcDay], list[str], int]:
+    """(giorni da creare, turni di cui manca ancora qualcosa, orari aggiornati nelle giornate che ci sono già)."""
+    d, tz = db(ctx), cfg(ctx).tz
+    slots = await schedule.fetch()
+    numbers = schedule.day_numbers(slots, tz)
+    in_bot: dict[schedule.Slot, Match] = {}
+    for m in await d.event_matches(ev.id):
+        slot = schedule.find_slot(m.player1, m.player2, slots)
+        if slot:
+            in_bot[slot] = m
+    changed = {m.id: s.at for s, m in in_bot.items() if s.ready and m.winner is None and m.starts_at != s.at}
+    if changed:
+        await d.set_match_times(changed)
+    days = []
+    now = now_utc()
+    for day, number in numbers.items():
+        todays = [s for s in slots if schedule.play_day(s.at, tz) == day]
+        new = [s for s in todays if s.ready and s.at > now and s not in in_bot]
+        if not new:
+            continue
+        session = None
+        for sid in sorted({in_bot[s].session_id for s in todays if s in in_bot}):
+            s = await d.get_session(sid)
+            if s and not s.launched_at:
+                session = s
+        there = [s for s in todays if session and s in in_bot and in_bot[s].session_id == session.id]
+        title = schedule.day_title(there + new, day, number)
+        if session and session.name != schedule.day_title(there, day, number):
+            title = session.name  # nome scelto a mano: resta quello
+        days.append(_PdcDay(day, title, new, session))
+    waiting = list(dict.fromkeys(s.round_name for s in slots if s.to_play and not s.ready and s not in in_bot))
+    return days, waiting, len(changed)
+
+
+async def _send_pdc_days(ctx: ContextTypes.DEFAULT_TYPE, chat_id: int, ev: Event) -> None:
+    """Anteprima delle giornate da creare, con un tasto per giorno."""
+    tz = cfg(ctx).tz
+    try:
+        days, waiting, changed = await _pdc_days(ctx, ev)
+    except pdcapi.FetchError:
+        await ctx.bot.send_message(chat_id, "⚠️ Il sito PDC non risponde: riprova tra poco.")
+        return
+    blocks, rows = [f"📅 <b>Calendario PDC</b> · {escape(ev.name)}"], []
+    for x in days:
+        lines = "\n".join(f"{s.at.astimezone(tz):%H:%M} · {escape(s.player1)} - {escape(s.player2)}" for s in x.new)
+        where = f"\n➕ da aggiungere alla giornata #{x.session.id}" if x.session else ""
+        blocks.append(f"<b>{escape(x.title)}</b>{where}\n{lines}")
+        label = f"➕ Aggiungi a #{x.session.id}" if x.session else "✅ Crea"
+        rows.append([InlineKeyboardButton(f"{label} · {schedule.DAYS[x.day.weekday()][:3]} {x.day:%d/%m} ({len(x.new)})",
+                                          callback_data=f"gp:{x.day.isoformat()}")])
+    if not days:
+        blocks.append("Nessuna partita nuova da aggiungere: quelle già in programma sono tutte nel bot.")
+    if changed:
+        blocks.append(f"🕐 Orari aggiornati nelle giornate che ci sono già: {changed}")
+    if waiting:
+        blocks.append(f"⏳ {', '.join(waiting)}: giocatori o orari non ancora usciti. Rilancia /giornate_pdc quando escono.")
+    if days:
+        ph = await db(ctx).current_phase(ev.id)
+        blocks.append(f"🗂 Le giornate nuove vanno nella fase <b>{escape(ph.name) if ph else 'nessuna'}</b>. "
+                      "Se inizia una fase nuova, aprila prima con /fase <i>nome</i>.")
+        if len(days) > 1:
+            rows.insert(0, [InlineKeyboardButton(f"✅ Crea tutte ({len(days)} giornate)", callback_data="gp:all")])
+        rows.append([InlineKeyboardButton("❌ Annulla", callback_data="gp:x")])
+    texts = _chunks(blocks)
+    for i, text in enumerate(texts, 1):
+        await ctx.bot.send_message(chat_id, text, parse_mode=ParseMode.HTML,
+                                   reply_markup=InlineKeyboardMarkup(rows) if rows and i == len(texts) else None)
+
+
+async def cmd_pdc_days(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/giornate_pdc (admin, in privato): propone le giornate del calendario PDC che mancano, una per giorno."""
+    if not is_admin(update, ctx):
+        return
+    ev = await db(ctx).active_event()
+    if not ev:
+        await reply(update, "Nessun evento in corso: aprine uno con /start_event.")
+        return
+    await _send_pdc_days(ctx, update.effective_chat.id, ev)
+
+
+async def cb_pdc_days(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasti di /giornate_pdc: gp:<giorno>, gp:all, gp:x. Rilegge il calendario, quindi un doppio tocco non duplica."""
+    q = update.callback_query
+    if not is_admin(update, ctx):
+        await q.answer("Solo admin", show_alert=True)
+        return
+    arg = q.data.split(":")[1]
+    await q.answer()
+    if arg == "x":
+        await q.edit_message_text("Ok, nessuna giornata creata.")
+        return
+    d = db(ctx)
+    ev = await d.active_event()
+    if not ev:
+        await q.edit_message_text("Nessun evento in corso.")
+        return
+    try:
+        days, _, _ = await _pdc_days(ctx, ev)
+    except pdcapi.FetchError:
+        await ctx.bot.send_message(q.message.chat.id, "⚠️ Il sito PDC non risponde: riprova tra poco.")
+        return
+    done = []
+    for x in days:
+        if arg not in ("all", x.day.isoformat()):
+            continue
+        pairs, times = [(s.player1, s.player2) for s in x.new], [s.at for s in x.new]
+        if x.session:
+            sid = x.session.id
+            await d.add_matches(sid, x.title, pairs, times)
+        else:
+            sid = await d.create_session(x.title, times[0], update.effective_user.id, pairs, ev.id, times=times)
+        done.append((sid, f"✅ <b>#{sid} {escape(x.title)}</b>: {len(pairs)} partite"
+                          f"{' aggiunte' if x.session else ', inizio ' + fmt_dt(times[0], cfg(ctx).tz)}\n"
+                          f"Nel gruppo lancia: <code>/lancia_sondaggi {sid}</code>"))
+    if not done:
+        await q.edit_message_text("Queste partite sono già nel bot. Rilancia /giornate_pdc per l'elenco aggiornato.")
+        return
+    await q.edit_message_text(f"📅 Dal calendario PDC, giornate salvate: {len(done)}")
+    for sid, text in done:  # un messaggio ciascuna: il tasto delle domande extra lo sostituisce
+        await ctx.bot.send_message(q.message.chat.id, text, parse_mode=ParseMode.HTML,
+                                   reply_markup=InlineKeyboardMarkup([[extras_button(sid)]]))
+    if len(done) < len(days):
+        await _send_pdc_days(ctx, q.message.chat.id, ev)
+
+
 def _chunks(blocks: list[str], limit: int = 3800) -> list[str]:
     """Unisce i blocchi in messaggi sotto il limite di Telegram (4096 caratteri)."""
     out, cur = [], ""
@@ -1066,7 +1205,10 @@ async def _matches_text(ctx: ContextTypes.DEFAULT_TYPE, s: Session, extras: bool
     ev = await d.get_event(s.event_id) if s.event_id else None
     matches = await d.get_matches(s.id)
     shown = [m for m in matches if extras or not m.is_extra]
-    lines = "\n".join(("      " if m.is_extra else "") + match_line(m) for m in shown) or "Nessuna partita."
+    tz = cfg(ctx).tz
+    lines = "\n".join(("      " if m.is_extra else "") + match_line(m)
+                      + (f" · {m.starts_at.astimezone(tz):%H:%M}" if m.starts_at and m.winner is None else "")
+                      for m in shown) or "Nessuna partita."
     summary = await _day_summary(ctx, s, matches) if ev and ev.rules == scoring.RULES_DAYS else ""
     return (f"🏆 {escape(ev.name) if ev else 'Nessun evento'}\n"
             f"📁 {escape(s.name)}\n"
@@ -1375,10 +1517,14 @@ async def _bracket_png(ctx: ContextTypes.DEFAULT_TYPE, event_id: int,
     subtitle = f"TABELLONE · {ev_name}" if ev_name and ev_name.casefold() != title.casefold() else "TABELLONE"
     updated = f"aggiornato {datetime.now(cfg(ctx).tz):%d/%m %H:%M} · risultati {done}/{total}"
     names = bracket.round_names(len(rounds))
+    try:
+        dates = schedule.set_bracket_dates(rounds, await schedule.fetch(), cfg(ctx).tz)
+    except pdcapi.FetchError:  # sito PDC giù: tabellone senza date
+        dates = []
     if light:
         start = bracket.light_start(rounds)
-        rounds, names = rounds[start:], names[start:]
-    png = await asyncio.to_thread(images.bracket_image, title, subtitle, rounds, names, updated, light)
+        rounds, names, dates = rounds[start:], names[start:], dates[start:]
+    png = await asyncio.to_thread(images.bracket_image, title, subtitle, rounds, names, updated, light, dates)
     return png, f"🏆 <b>{escape(title)}</b> · tabellone ({done}/{total} risultati)"
 
 
@@ -5697,6 +5843,8 @@ def setup(app: Application) -> None:
     app.add_handler(CommandHandler("aggiungi_winner", cmd_add_winner))
     app.add_handler(CallbackQueryHandler(cb_result, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(cb_points, pattern=r"^p[wl]:"))
+    app.add_handler(CommandHandler("giornate_pdc", cmd_pdc_days, filters=private))
+    app.add_handler(CallbackQueryHandler(cb_pdc_days, pattern=r"^gp:"))
     app.add_handler(CommandHandler("cerca_risultati", cmd_search_results))
     app.add_handler(CommandHandler("leggi_risultati", cmd_pdc_results))
     app.add_handler(CommandHandler("start_poll", cmd_start_poll))
@@ -5745,6 +5893,7 @@ BOT_COMMANDS_PRIVATE = [
     ("stats", "Statistiche: sondaggi, votanti, giornate pronte"),
     ("aggiungi_voto", "Vota per conto di un utente: /aggiungi_voto @username"),
     ("crea_giornata", "Crea una giornata di sondaggi"),
+    ("giornate_pdc", "Crea le giornate con gli orari dal calendario PDC"),
     ("notifica", "Rimanda l'avviso sondaggi in privato: /notifica id"),
     ("giornate", "Elenco giornate (/giornate nascoste per le nascoste)"),
     ("orario_giornata", "Correggi orario: /orario_giornata id 28/11 14:00"),

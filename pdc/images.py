@@ -468,12 +468,14 @@ def _short_name(name: str, d: ImageDraw.ImageDraw, font, max_w: int) -> str:
 
 
 def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], updated: str = "",
-                  light: bool = False) -> bytes:
+                  light: bool = False, dates: list[str] | None = None) -> bytes:
     """Tabellone a eliminazione diretta (fino a 64 partite nel 1° turno, come il Mondiale): metà sinistra
     (primo accento del tema) e destra (secondo), finale al centro.
 
     rounds: lista di turni (dal primo alla finale) di oggetti con p1, p2 (giocatori con name, seed, nat o
     None), s1, s2, winner; names: nomi dei turni nello stesso ordine.
+    dates: date di ogni turno, scritte sotto il nome ('27-29 DIC'); data e ora della partita (m.when) stanno sopra
+    la casella.
     light: tabellone corto (rounds parte dal turno in corso): caselle e scritte più grandi, solo cognomi."""
     n_side = len(rounds) - 1  # colonne per lato (la finale sta al centro)
     per_side = max(len(rounds[0]) // 2, 1)
@@ -493,7 +495,7 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
     side_w = COL_R1 + (n_side - 1) * COL + n_side * GAP
     W = max(2 * M + 2 * side_w + (320 if light else 240), 1600)
     final_w = W - 2 * M - 2 * side_w - 2 * GAP
-    TOP = 330
+    TOP = 330 + (px(34) + (20 if light else 0) if dates else 0)
     H = TOP + (per_side - 1) * STEP + BOX + 100 + (px(140) if per_side <= 2 else 0)
 
     img = _background(W, H)
@@ -522,12 +524,16 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
         return (M + off, w) if side == 0 else (W - M - off - w, w)
 
     lf = _font(px(22), True)
+    df = _font(px(18), True)
+    wf = _font(round(15 * (1.2 if light else 1)), True)  # data e ora: devono stare tra una casella e l'altra
     for side in (0, 1):
         for r in range(n_side):
             x, w = col_x(side, r)
             lab = names[r]
-            d.text((x + (w - d.textlength(lab, font=lf)) / 2, TOP - px(50)), lab, font=lf,
+            d.text((x + (w - d.textlength(lab, font=lf)) / 2, TOP - px(84 if dates else 50)), lab, font=lf,
                    fill=RED if side == 0 else LIGHT2)
+            if dates:
+                d.text((x + (w - d.textlength(dates[r], font=df)) / 2, TOP - px(55)), dates[r], font=df, fill=CREAM)
 
     line_c = (70, 70, 80)
 
@@ -536,6 +542,8 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
         acc = RED if side == 0 else BLUE
         played = m is not None and m.winner in (1, 2)
         players = (m.p1, m.p2) if m is not None else (None, None)
+        if m is not None and m.when and m is not final:
+            d.text((x + 2, y0 - 3), m.when, font=wf, fill=CREAM, anchor="ld")
         scores = (m.s1, m.s2) if m is not None else (None, None)
         has_score = played and scores[0] is not None and scores[1] is not None
         for i in range(2):
@@ -623,7 +631,9 @@ def bracket_image(title: str, subtitle: str, rounds: list, names: list[str], upd
     # finale al centro, più larga
     ff = _title_font(px(40))
     lab = names[-1]
-    d.text((fx0 + (final_w - d.textlength(lab, font=ff)) / 2, fcy - px(110)), lab, font=ff, fill=CREAM)
+    d.text((fx0 + (final_w - d.textlength(lab, font=ff)) / 2, fcy - px(134 if dates else 110)), lab, font=ff, fill=CREAM)
+    if dates:
+        d.text((fx0 + (final_w - d.textlength(dates[-1], font=df)) / 2, fcy - px(74)), dates[-1], font=df, fill=CREAM)
     d.rectangle((fx0, fcy - BOX / 2 - 4, fx1, fcy + BOX / 2 + 4), outline=CREAM, width=2)
     draw_box(fx0 + 4, final_w - 8, fcy, final, 0, False)
     champ = final.winner_player() if final.winner in (1, 2) else None

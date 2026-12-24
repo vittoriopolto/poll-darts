@@ -185,3 +185,6 @@ CREATE TABLE IF NOT EXISTS player_photos (
     image       BYTEA NOT NULL,
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Aggiunto dopo: orario di inizio della singola partita, dal calendario PDC (/giornate_pdc). NULL = non impostato.
+ALTER TABLE matches ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ;

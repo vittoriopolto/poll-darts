@@ -22,7 +22,7 @@ WINNER_LABEL = "🏆 VINCE L'EVENTO"
 WINNER_POINTS = 2
 
 _MATCH_COLS = ("id, session_id, position, player1, player2, poll_id, poll_message_id, winner, score1, score2, "
-               "options, kind, parent_id")
+               "options, kind, parent_id, starts_at")
 
 # Domande extra collegate a una partita (+1 punto): tipo -> (emoji, nome breve, domanda del sondaggio, pareggio?)
 EXTRA_KINDS: dict[str, tuple[str, str, str, bool]] = {
@@ -60,6 +60,7 @@ class Match:
     # Domanda extra collegata a una partita ("180", "avg", "checkout"). None = "chi vince".
     kind: str | None = None
     parent_id: int | None = None  # partita a cui si riferisce la domanda extra
+    starts_at: datetime | None = None  # orario della partita (dal calendario PDC), se si sa
 
     @property
     def is_winner_poll(self) -> bool:
@@ -458,7 +459,8 @@ class DB:
 
     async def create_session(self, name: str, starts_at: datetime, created_by: int,
                              matches: list[tuple[str, str]], event_id: int | None = None,
-                             winner_poll: bool = False) -> int:
+                             winner_poll: bool = False, times: list[datetime] | None = None) -> int:
+        """times: orario di ogni partita, nello stesso ordine di matches (facoltativo)."""
         async with self.pool.acquire() as con, con.transaction():
             sid = await con.fetchval(
                 "INSERT INTO sessions (name, starts_at, created_by, event_id, phase_id) VALUES ($1, $2, $3, $4, "
@@ -466,8 +468,8 @@ class DB:
                 name, starts_at, created_by, event_id,
             )
             await con.executemany(
-                "INSERT INTO matches (session_id, position, player1, player2) VALUES ($1, $2, $3, $4)",
-                [(sid, i, p1, p2) for i, (p1, p2) in enumerate(matches, start=1)],
+                "INSERT INTO matches (session_id, position, player1, player2, starts_at) VALUES ($1, $2, $3, $4, $5)",
+                [(sid, i, p1, p2, times[i - 1] if times else None) for i, (p1, p2) in enumerate(matches, start=1)],
             )
             opts = winner_options(matches)
             if winner_poll and len(opts) >= 2:
@@ -475,6 +477,22 @@ class DB:
                     "INSERT INTO matches (session_id, position, player1, player2, options) VALUES ($1, $2, $3, '', $4)",
                     sid, len(matches) + 1, WINNER_LABEL, opts[:10])
         return sid
+
+    async def add_matches(self, session_id: int, name: str, matches: list[tuple[str, str]],
+                          times: list[datetime]) -> None:
+        """Aggiunge partite con orario in fondo a una giornata non ancora lanciata e ne aggiorna il nome."""
+        async with self.pool.acquire() as con, con.transaction():
+            last = await con.fetchval("SELECT COALESCE(max(position), 0) FROM matches WHERE session_id = $1 "
+                                      "AND parent_id IS NULL", session_id)
+            await con.executemany(
+                "INSERT INTO matches (session_id, position, player1, player2, starts_at) VALUES ($1, $2, $3, $4, $5)",
+                [(session_id, last + i, p1, p2, t) for i, ((p1, p2), t) in enumerate(zip(matches, times), start=1)])
+            await con.execute("UPDATE sessions SET name = $2, starts_at = LEAST(starts_at, $3) WHERE id = $1",
+                              session_id, name, min(times))
+
+    async def set_match_times(self, times: dict[int, datetime]) -> None:
+        async with self.pool.acquire() as con:
+            await con.executemany("UPDATE matches SET starts_at = $2 WHERE id = $1", list(times.items()))
 
     async def add_winner_poll(self, session_id: int) -> tuple[Match | None, str]:
         """Aggiunge il sondaggio "VINCE L'EVENTO" a una sessione esistente (opzioni = i suoi giocatori)."""
@@ -807,7 +825,7 @@ class DB:
     async def event_matches(self, event_id: int) -> list[Match]:
         rows = await self.pool.fetch(
             "SELECT m.id, m.session_id, m.position, m.player1, m.player2, m.poll_id, m.poll_message_id, m.winner, "
-            "m.score1, m.score2 FROM matches m JOIN sessions s ON s.id = m.session_id "
+            "m.score1, m.score2, m.starts_at FROM matches m JOIN sessions s ON s.id = m.session_id "
             "WHERE s.event_id = $1 AND m.options IS NULL AND m.kind IS NULL ORDER BY s.starts_at, m.position", event_id)
         return [Match(**dict(r)) for r in rows]
 
