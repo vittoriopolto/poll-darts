@@ -956,9 +956,9 @@ async def scenario_bracket():
     # LIGHT: la scelta resta fino all'invio nel gruppo e alla mail
     made, orig_png = [], h.images.bracket_image
 
-    def spy_png(title, subtitle, rounds, names, updated="", light=False):
+    def spy_png(title, subtitle, rounds, names, updated="", light=False, dates=None):
         made.append(light)
-        return orig_png(title, subtitle, rounds, names, updated, light)
+        return orig_png(title, subtitle, rounds, names, updated, light, dates)
     h.images.bracket_image = spy_png
     orig_send, h.mailer.send_image = h.mailer.send_image, AsyncMock()
     try:
