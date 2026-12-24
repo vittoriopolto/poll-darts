@@ -14,6 +14,7 @@ from pdc.config import Config
 from pdc.db import DB
 from test_flow import ADMIN, DSN, FakeBot, make_cb, make_ctx, make_update
 
+REAL_FETCH = schedule.fetch  # prima che conftest la sostituisca
 TZ = ZoneInfo("Europe/Rome")
 DATA = json.loads((Path(__file__).parent / "data" / "pdc_calendario.json").read_text())
 NOW = datetime(2026, 12, 24, 12, tzinfo=timezone.utc)
@@ -45,6 +46,34 @@ def test_parse_schedule():
 
 def test_after_midnight_is_same_day():
     assert schedule.play_day(datetime(2026, 12, 27, 23, 30, tzinfo=timezone.utc), TZ) == date(2026, 12, 27)
+
+
+PAGE = {"data": [{"attributes": {"content": [{"text": (
+    "<p><strong>Tuesday December 29</strong><br>Afternoon Session (1230 GMT)<br>Round Three x3<br>A v B</p>"
+    "<p>Evening Session (1900 GMT)<br>Round Three x1, Round Four x2<br>Round Four x2 - TBC</p>"
+    "<p><strong>Wednesday December 30</strong><br>Round Four x3</p><p><strong>Friday January 1</strong><br>"
+    "Quarter-Finals x2</p><p><strong>Saturday January 2 (1930 GMT)</strong><br>Semi-Finals</p>"
+    "<p><strong>Sunday January 3 (2000 GMT)</strong><br>Final</p><p>Format<br>Round Four - Best of Seven Sets<br>"
+    "Quarter-Finals - Best of Nine Sets</p>")},
+    {"text": "<p>Sunday December 28<br>3x Fourth Round</p>"}]}}]}  # programma dell'anno prima: da ignorare
+
+
+def test_program_from_page(monkeypatch):
+    """Gli ottavi nel calendario sono tutti il 29: il programma della pagina dice 29 e 30."""
+    start, end = date(2026, 12, 11), date(2027, 1, 3)
+    spans = schedule.parse_program(PAGE, start, end, 7)
+    assert spans == {2: (date(2026, 12, 29), date(2026, 12, 29)), 3: (date(2026, 12, 29), date(2026, 12, 30)),
+                     4: (date(2027, 1, 1),) * 2, 5: (date(2027, 1, 2),) * 2, 6: (date(2027, 1, 3),) * 2}
+    data = copy.deepcopy(DATA)
+    data["data"]["attributes"] |= {"informationPage": "/tournaments/x", "startDate": "2026-12-11",
+                                   "endDate": "2027-01-03"}
+
+    async def get(url):
+        return PAGE if url.startswith(schedule.PAGES_URL) else data
+    monkeypatch.setattr(schedule.pdcapi, "_fetch", get)
+    slots = asyncio.run(REAL_FETCH())
+    dates = schedule.set_bracket_dates(real_bracket(), slots, TZ)
+    assert dates == ["11-19 DIC", "20-23 DIC", "27-29 DIC", "29-30 DIC", "1 GEN", "2 GEN", "3 GEN · 21:00"]
 
 
 def real_bracket():
