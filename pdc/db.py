@@ -969,20 +969,30 @@ class DB:
             "m.session_id = s.id AND m.poll_id IS NOT NULL AND m.winner IS NULL) ORDER BY starts_at, id")
         return [Session(**dict(r)) for r in rows]
 
+    async def launched_sessions(self, limit: int = 8) -> list[Session]:
+        """Ultime giornate lanciate, dalla più recente (per /aggiungi_voto sulle partite già con risultato)."""
+        rows = await self.pool.fetch(
+            "SELECT id, name, starts_at, created_by, chat_id, launched_at, closed_at, event_id, nine_dart, phase_id "
+            "FROM sessions WHERE launched_at IS NOT NULL ORDER BY starts_at DESC, id DESC LIMIT $1", limit)
+        return [Session(**dict(r)) for r in rows]
+
     async def add_vote_for(self, match_id: int, user_id: int, choice: int, now: datetime) -> str:
-        """Voto inserito dall'admin per conto di un utente (/aggiungi_voto). Esito: 'ok', 'unknown' o 'has_result'.
-        Vale anche a sondaggio chiuso, purché la partita non abbia ancora il risultato. Conta come un voto normale;
-        se l'utente poi vota nel sondaggio (ancora aperto), il suo voto lo sostituisce."""
+        """Voto inserito dall'admin per conto di un utente (/aggiungi_voto). Esito: 'ok' o 'unknown'.
+        Vale per ogni sondaggio pubblicato, anche chiuso e anche con il risultato già inserito: i punti si
+        ricalcolano da soli (le classifiche si calcolano sempre dai voti). Se l'utente poi vota nel sondaggio
+        ancora aperto, il suo voto lo sostituisce. L'orario del voto resta prima della chiusura, così una
+        correzione dell'orario della giornata (/orario_sessione) non lo cancella come voto tardivo."""
         async with self.pool.acquire() as con:
-            row = await con.fetchrow("SELECT poll_id, winner FROM matches WHERE id = $1", match_id)
+            row = await con.fetchrow(
+                "SELECT m.poll_id, s.starts_at FROM matches m JOIN sessions s ON s.id = m.session_id "
+                "WHERE m.id = $1", match_id)
             if row is None or row["poll_id"] is None:
                 return "unknown"
-            if row["winner"] is not None:
-                return "has_result"
+            voted_at = min(now, row["starts_at"] - self.close_delta - timedelta(seconds=1))
             await con.execute(
                 """INSERT INTO votes (match_id, user_id, choice, voted_at) VALUES ($1, $2, $3, $4)
                    ON CONFLICT (match_id, user_id) DO UPDATE SET choice = EXCLUDED.choice, voted_at = EXCLUDED.voted_at""",
-                match_id, user_id, choice, now)
+                match_id, user_id, choice, voted_at)
             return "ok"
 
     async def vote_counts(self, session_id: int) -> dict[int, int]:

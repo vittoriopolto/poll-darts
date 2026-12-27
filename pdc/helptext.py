@@ -91,7 +91,8 @@ GROUPS = (
             "da lanciare, risultati da inserire, numeri generali.\n"
             "Scritto nel gruppo, il comando sparisce e la risposta arriva in privato."),
         Cmd("/aggiungi_voto", "vota per conto di un utente", "<i>@username</i>",
-            "In privato, a bottoni: partite col sondaggio pubblicato, anche chiuso, finché non c'è il risultato.\n"
+            "In privato, a bottoni: partite col sondaggio pubblicato, anche chiuso. Con 📂 Partite con risultato "
+            "scegli una giornata e voti anche dove il risultato c'è già: i punti si ricalcolano.\n"
             "Nel sondaggio di Telegram non si vede, ma conta per punti e classifiche."),
     )),
     Group("pa", "✏️ Correggere le partite", (

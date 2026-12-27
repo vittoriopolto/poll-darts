@@ -2286,7 +2286,7 @@ async def scenario_add_vote():
     await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@Mario_R"]))
     assert "@mario_r" in rep[0] and "Sera" in rep[0], rep
     kb = markups[-1].inline_keyboard
-    assert [r[0].callback_data for r in kb] == [f"av:444:m:{m1.id}", f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:end"]
+    assert [r[0].callback_data for r in kb] == [f"av:444:m:{m1.id}", f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:g", "av:444:end"]
     assert kb[0][0].text.startswith("▫️ 1. Littler - Humphries")
 
     # tocca la partita → bottoni giocatori → voto salvato
@@ -2321,19 +2321,38 @@ async def scenario_add_vote():
     assert "Salvato" in edits[0] and "sondaggi chiusi" in edits[0], edits
     assert await database.user_votes(444, [m2.id]) == {m2.id: 1}
 
-    # con il risultato inserito la partita sparisce e il voto viene rifiutato; conta in classifica
+    # con il risultato inserito la partita esce dall'elenco iniziale; conta in classifica
     await database.set_winner(m1.id, 1)
     rows = await database.ranking(session_id=sid)
     assert any(r.user_id == 444 and r.points > 0 for r in rows), rows
+    before = next(r.points for r in rows if r.user_id == 444)
     markups = []
     upd, rep = make_update(markups=markups)
     await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["444"]))
-    assert [r[0].callback_data for r in markups[-1].inline_keyboard] == [f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:end"]
+    assert [r[0].callback_data for r in markups[-1].inline_keyboard] == [
+        f"av:444:m:{m2.id}", f"av:444:m:{wm.id}", "av:444:g", "av:444:end"]
+
+    # 📂 Partite con risultato → giornata → partita col risultato: voto cambiato, punti ricalcolati
+    upd, edits = make_cb("av:444:g")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Scegli la giornata" in edits[0]
+    upd, edits = make_cb(f"av:444:s:{sid}")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "🏁 = risultato inserito" in edits[0], edits
+    upd, edits = make_cb(f"av:444:m:{m1.id}")
+    await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
+    assert "Risultato già inserito: <b>Littler</b>" in edits[0], edits
     upd, edits = make_cb(f"av:444:v:{m1.id}:2")
     await h.cb_add_vote(upd, make_ctx(bot, cfg, database))
-    assert "già il risultato" in edits[0], edits
-    assert await database.user_votes(444, [m1.id]) == {m1.id: 1}
-    assert await database.add_vote_for(m1.id, 444, 2, datetime.now(timezone.utc)) == "has_result"
+    assert "punti ricalcolati" in edits[0] and "risultato inserito" in edits[0], edits
+    assert await database.user_votes(444, [m1.id]) == {m1.id: 2}
+    after = next((r.points for r in await database.ranking(session_id=sid) if r.user_id == 444), 0)
+    assert after < before, (before, after)
+    # il voto aggiunto resta prima della chiusura: una correzione d'orario non lo cancella
+    async with database.pool.acquire() as con:
+        va = await con.fetchval("SELECT voted_at FROM votes WHERE match_id = $1 AND user_id = 444", m1.id)
+    s1 = await database.get_session(sid)
+    assert va < s1.starts_at - timedelta(minutes=5)
 
     # Fine: riepilogo
     upd, edits = make_cb("av:444:end")
@@ -2348,12 +2367,14 @@ async def scenario_add_vote():
     assert "più utenti" in rep[0]
     assert sorted(r[0].callback_data for r in markups[-1].inline_keyboard) == ["av:444", "av:555"]
 
-    # tutti i risultati inseriti: niente partite
+    # tutti i risultati inseriti: elenco vuoto, resta 📂 Partite con risultato
     await database.set_winner(m2.id, 1)
     await database.set_winner(wm.id, 1)
-    upd, rep = make_update()
+    markups = []
+    upd, rep = make_update(markups=markups)
     await h.cmd_add_vote(upd, make_ctx(bot, cfg, database, ["@mario_r"]))
-    assert "Nessuna partita disponibile" in rep[0], rep
+    assert "Nessuna partita senza risultato" in rep[0], rep
+    assert [r[0].callback_data for r in markups[-1].inline_keyboard] == ["av:444:g", "av:444:end"]
     await database.close()
 
 
