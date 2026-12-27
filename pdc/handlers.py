@@ -1906,9 +1906,11 @@ async def cb_exclude_match(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> No
 
 # ---------------------------------------------------------------- /aggiungi_voto
 # L'admin vota per conto di un utente (es. si è dimenticato): il voto non compare nel sondaggio di Telegram,
-# ma conta per punti, classifiche e bonus come gli altri. Partite col sondaggio pubblicato (anche chiuso)
-# e senza risultato inserito.
-# callback_data: av:<uid> (elenco), av:<uid>:m:<mid> (scelta), av:<uid>:v:<mid>:<n> (salva), av:<uid>:end
+# ma conta per punti, classifiche e bonus come gli altri. Prima schermata: partite col sondaggio pubblicato
+# (anche chiuso) senza risultato. Con «📂 Partite con risultato» si sceglie una giornata già lanciata e si vota
+# anche su partite col risultato inserito: i punti si ricalcolano da soli.
+# callback_data: av:<uid> (elenco), av:<uid>:g (giornate), av:<uid>:s:<sid> (partite della giornata),
+# av:<uid>:m:<mid> (scelta), av:<uid>:v:<mid>:<n> (salva), av:<uid>:end
 
 ADD_VOTE_USAGE = ("Uso: /aggiungi_voto <i>@username</i> (oppure l'ID numerico o il nome).\n"
                   "Poi tocchi la partita e il giocatore votato, una partita dopo l'altra.")
@@ -1933,31 +1935,87 @@ async def _open_vote_matches(ctx: ContextTypes.DEFAULT_TYPE) -> list[tuple[Sessi
     return out
 
 
+async def _vote_user_name(ctx: ContextTypes.DEFAULT_TYPE, uid: int) -> str | None:
+    users = await db(ctx).find_users(str(uid))
+    return escape(_user_name(users[0])) if users else None
+
+
+def _session_state(s: Session, c: Config) -> str:
+    if s.closed_at or now_utc() >= close_time(s, c):
+        return "sondaggi chiusi"
+    return f"sondaggi aperti fino alle {close_time(s, c).astimezone(c.tz):%H:%M}"
+
+
+def _vote_btn(uid: int, m: Match, voted: dict[int, int]) -> list[InlineKeyboardButton]:
+    mark = "✅" if m.id in voted else "▫️"
+    res = " 🏁" if m.winner is not None else ""
+    return [InlineKeyboardButton(_btn_text(f"{mark} {_num(m)}{m.label()}{res}"), callback_data=f"av:{uid}:m:{m.id}")]
+
+
+def _back_cb(uid: int, m: Match) -> str:
+    """Dove tornare dopo un voto: partite senza risultato → elenco iniziale, altrimenti la sua giornata."""
+    return f"av:{uid}" if m.winner is None else f"av:{uid}:s:{m.session_id}"
+
+
 async def _add_vote_menu(ctx: ContextTypes.DEFAULT_TYPE, uid: int, head: str = "") -> tuple[str, InlineKeyboardMarkup | None]:
     d, c = db(ctx), cfg(ctx)
-    users = await d.find_users(str(uid))
-    if not users:
+    name = await _vote_user_name(ctx, uid)
+    if name is None:
         return "Utente non trovato.", None
-    name = escape(_user_name(users[0]))
     groups = await _open_vote_matches(ctx)
     lines = [head] if head else []
     lines.append(f"🗳 Voti per conto di <b>{name}</b>")
-    if not groups:
-        lines.append("\nNessuna partita disponibile: servono sondaggi già pubblicati senza risultato inserito.")
-        return "\n".join(lines), None
-    voted = await d.user_votes(uid, [m.id for _, ms in groups for m in ms])
     rows = []
-    for s, ms in groups:
-        state = ("sondaggi chiusi" if s.closed_at or now_utc() >= close_time(s, c)
-                 else f"sondaggi aperti fino alle {close_time(s, c).astimezone(c.tz):%H:%M}")
-        lines.append(f"📁 #{s.id} {escape(s.name)} – {state}")
-        for m in ms:
-            mark = "✅" if m.id in voted else "▫️"
-            rows.append([InlineKeyboardButton(_btn_text(f"{mark} {_num(m)}{m.label()}"),
-                                              callback_data=f"av:{uid}:m:{m.id}")])
-    lines.append("\nTocca una partita e poi il giocatore votato. ✅ = ha già un voto.")
+    if not groups:
+        lines.append("\nNessuna partita senza risultato. Per votare su partite che hanno già il risultato "
+                     "tocca 📂 Partite con risultato.")
+    else:
+        voted = await d.user_votes(uid, [m.id for _, ms in groups for m in ms])
+        for s, ms in groups:
+            lines.append(f"📁 #{s.id} {escape(s.name)} – {_session_state(s, c)}")
+            rows += [_vote_btn(uid, m, voted) for m in ms]
+        lines.append("\nTocca una partita e poi il giocatore votato. ✅ = ha già un voto.")
+    rows.append([InlineKeyboardButton("📂 Partite con risultato", callback_data=f"av:{uid}:g")])
     rows.append([InlineKeyboardButton("🏁 Fine", callback_data=f"av:{uid}:end")])
     return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def _add_vote_sessions(ctx: ContextTypes.DEFAULT_TYPE, uid: int) -> tuple[str, InlineKeyboardMarkup]:
+    c = cfg(ctx)
+    name = await _vote_user_name(ctx, uid) or str(uid)
+    rows = [[InlineKeyboardButton(_btn_text(f"📁 #{s.id} {s.name} · {s.starts_at.astimezone(c.tz):%d/%m}"),
+                                  callback_data=f"av:{uid}:s:{s.id}")] for s in await db(ctx).launched_sessions()]
+    rows.append([InlineKeyboardButton("↩️ Indietro", callback_data=f"av:{uid}")])
+    text = (f"🗳 Voti per conto di <b>{name}</b>\nScegli la giornata (ultime lanciate). Si può votare anche sulle "
+            "partite che hanno già il risultato: punti e classifiche si ricalcolano da soli.")
+    return text, InlineKeyboardMarkup(rows)
+
+
+async def _add_vote_session(ctx: ContextTypes.DEFAULT_TYPE, uid: int, sid: int,
+                            head: str = "") -> tuple[str, InlineKeyboardMarkup]:
+    d, c = db(ctx), cfg(ctx)
+    name = await _vote_user_name(ctx, uid) or str(uid)
+    s = await d.get_session(sid)
+    ms = [m for m in await d.get_matches(sid) if m.poll_id] if s else []
+    lines = [head] if head else []
+    lines.append(f"🗳 Voti per conto di <b>{name}</b>")
+    rows = []
+    if not ms:
+        lines.append("\nQuesta giornata non ha sondaggi pubblicati.")
+    else:
+        voted = await d.user_votes(uid, [m.id for m in ms])
+        lines.append(f"📁 #{s.id} {escape(s.name)} – {_session_state(s, c)}")
+        lines.append("\nTocca una partita e poi il giocatore votato. ✅ = ha già un voto, 🏁 = risultato inserito.")
+        rows = [_vote_btn(uid, m, voted) for m in ms]
+    rows.append([InlineKeyboardButton("↩️ Giornate", callback_data=f"av:{uid}:g"),
+                 InlineKeyboardButton("🏁 Fine", callback_data=f"av:{uid}:end")])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
+
+
+async def _add_vote_back(ctx: ContextTypes.DEFAULT_TYPE, uid: int, m: Match, head: str):
+    if m.winner is None:
+        return await _add_vote_menu(ctx, uid, head)
+    return await _add_vote_session(ctx, uid, m.session_id, head)
 
 
 async def cmd_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1992,15 +2050,17 @@ async def cb_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.answer("Solo admin", show_alert=True)
         return
     await q.answer()
-    d, c = db(ctx), cfg(ctx)
+    d = db(ctx)
     parts = q.data.split(":")
     uid = int(parts[1])
     action = parts[2] if len(parts) > 2 else ""
 
+    async def show(text, kb):
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+
     if action == "end":
         groups = await _open_vote_matches(ctx)
-        users = await d.find_users(str(uid))
-        name = escape(_user_name(users[0])) if users else str(uid)
+        name = await _vote_user_name(ctx, uid) or str(uid)
         matches = [m for _, ms in groups for m in ms]
         voted = await d.user_votes(uid, [m.id for m in matches])
         lines = [f"🏁 Fatto. Voti di <b>{name}</b> sulle partite senza risultato: {len(voted)}/{len(matches)}"]
@@ -2009,13 +2069,19 @@ async def cb_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         await q.edit_message_text("\n".join(lines), parse_mode=ParseMode.HTML)
         return
 
+    if action == "g":
+        await show(*await _add_vote_sessions(ctx, uid))
+        return
+
+    if action == "s":
+        await show(*await _add_vote_session(ctx, uid, int(parts[3])))
+        return
+
     if action in ("m", "v"):
         m = await d.get_match(int(parts[3]))
-        s = await d.get_session(m.session_id) if m else None
-        if m is None or s is None or not m.poll_id or m.winner is not None:
-            text, kb = await _add_vote_menu(ctx, uid, "⛔ Quella partita ha già il risultato (o non c'è più): "
-                                                      "voto non salvato.\n")
-            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+        if m is None or not m.poll_id:
+            await show(*await _add_vote_menu(ctx, uid, "⛔ Quella partita non c'è più (o non ha il sondaggio): "
+                                                       "voto non salvato.\n"))
             return
         n_opts = len(m.options) if m.options else 2
         if action == "v":
@@ -2023,26 +2089,32 @@ async def cb_add_vote(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
             if not 1 <= choice <= n_opts:
                 return
             res = await d.add_vote_for(m.id, uid, choice, now_utc())
-            head = (f"✅ Salvato: {escape(_num(m) + m.label())} → <b>{escape(m.option_name(choice))}</b>\n"
-                    if res == "ok" else "⛔ Quella partita ha già il risultato: voto non salvato.\n")
-            text, kb = await _add_vote_menu(ctx, uid, head)
-            await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+            if res != "ok":
+                await show(*await _add_vote_menu(ctx, uid, "⛔ Quella partita non c'è più: voto non salvato.\n"))
+                return
+            head = f"✅ Salvato: {escape(_num(m) + m.label())} → <b>{escape(m.option_name(choice))}</b>"
+            if m.winner is not None:
+                head += " (punti ricalcolati)"
+            await show(*await _add_vote_back(ctx, uid, m, head + "\n"))
             return
-        users = await d.find_users(str(uid))
-        name = escape(_user_name(users[0])) if users else str(uid)
+        name = await _vote_user_name(ctx, uid) or str(uid)
         prev = (await d.user_votes(uid, [m.id])).get(m.id)
         text = f"🗳 <b>{escape(_num(m) + m.label())}</b>\nChi ha votato <b>{name}</b>?"
+        if m.winner:
+            text += (f"\n\n🏁 Risultato già inserito: <b>{escape(m.option_name(m.winner))}</b>. "
+                     "Il voto conta subito e i punti si ricalcolano.")
+        elif m.winner == 0:
+            text += "\n\n🏁 Partita segnata come non disputata: il voto non porta punti."
         if prev:
             text += (f"\n\n⚠️ Ha già votato <b>{escape(m.option_name(prev))}</b>: "
                      "toccando un nome il voto viene sovrascritto.")
         rows = [[InlineKeyboardButton(_btn_text(("✅ " if prev == i else "") + m.option_name(i)),
                                       callback_data=f"av:{uid}:v:{m.id}:{i}")] for i in range(1, n_opts + 1)]
-        rows.append([InlineKeyboardButton("↩️ Indietro", callback_data=f"av:{uid}")])
-        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
+        rows.append([InlineKeyboardButton("↩️ Indietro", callback_data=_back_cb(uid, m))])
+        await show(text, InlineKeyboardMarkup(rows))
         return
 
-    text, kb = await _add_vote_menu(ctx, uid)
-    await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb)
+    await show(*await _add_vote_menu(ctx, uid))
 
 
 # ---------------------------------------------------------------- mute / smute
