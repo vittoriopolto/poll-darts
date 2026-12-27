@@ -24,7 +24,8 @@ from telegram.ext import (Application, CallbackQueryHandler, ChatMemberHandler, 
 
 from telegram.warnings import PTBUserWarning
 
-from . import bracket, images, live, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, schedule, scoring, version
+from . import (bracket, helptext, images, live, livescore, mailer, myvotes, ocr, pdcapi, photos, premier, schedule,
+               scoring, version)
 from .config import Config
 from .db import (DB, DRAW_LABEL, EXTRA_KINDS, WINNER_LABEL, WINNER_POINTS, Event, Match, Phase, Session,
                  display_name, winner_options)
@@ -571,109 +572,38 @@ async def cb_my_votes(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 
 # ---------------------------------------------------------------- comandi base
 
-HELP_ADMIN = (
-    "<b>Eventi (admin)</b>\n"
-    "/start_event <i>nome</i> – apre un evento: le giornate create da ora finiscono lì\n"
-    "/end_event [<i>id o nome</i>] – chiude l'evento (default: quello in corso)\n"
-    "/eventi – elenco eventi\n"
-    "/extra <i>id</i> – in privato: tocca una partita e aggiungi le domande extra 💯 +180, 📈 AVG + alto, "
-    "🔝 Chiusura + alta (+1 punto; 180 e chiusura con Pareggio). C'è anche il tasto dopo /crea_giornata e in /partite\n"
-    "/fase <i>nome</i> – apre una fase nell'evento in corso (es. 1° turno): le giornate create da ora vanno lì; "
-    "senza nome elenca le fasi\n"
-    "/giornata_fase <i>id_giornata</i> [<i>id_fase</i>|nessuna] – sposta una giornata in un'altra fase "
-    "(solo l'ID: scegli la fase coi tasti; anche col tasto 🔀 in /giornate)\n"
-    "/tema mondiale|classico – colori di tutte le immagini (verde/giallo per il Mondiale, rosso/blu del logo)\n"
-    "/regole_evento [<i>id</i>] giornate|classico – regolamento punti dell'evento (nuovi eventi: giornate)\n"
-    "/nine_dart <i>id_giornata</i> <i>N</i> – risposte giuste per il bonus 🎯 9 Dart in quella giornata (di base 9)\n"
-    "/giornata_evento <i>id_giornata</i> <i>id_evento</i>|nessuno – sposta una giornata\n"
-    "/orario_giornata <i>id</i> <i>orario</i> – corregge l'orario di inizio (se la chiusura è già passata chiude "
-    "subito i sondaggi e toglie i voti arrivati dopo)\n"
-    "/chiudi_sondaggi <i>id</i> – chiude subito i sondaggi della giornata e lo scrive nel gruppo\n\n"
-    "<b>Comandi admin (in privato)</b>\n"
-    "/stats [<i>id</i>] – statistiche: sondaggi aperti/chiusi e votanti dell'ultima giornata lanciata (o di quella "
-    "indicata), voti per sondaggio, giornate pronte da lanciare, risultati da inserire, evento e numeri generali. "
-    "Se lo scrivi nel gruppo il comando sparisce e la risposta arriva in privato\n"
-    "/crea_giornata – crea una giornata (nome, partite, orario)\n"
-    "/giornate_pdc – legge dal calendario PDC le partite ancora da giocare e crea le giornate, una per giorno, con "
-    "l'orario di ogni partita; rilanciato, aggiunge le partite nuove e aggiorna gli orari cambiati\n"
-    "/notifica [<i>id</i>] – rimanda in privato l'avviso «sondaggi pubblicati» a chi ha attivato 🔔 "
-    "(default: l'ultima giornata lanciata)\n"
-    "/giornate – ultime giornate con le partite e i loro ID; 👀 nasconde una giornata dall'elenco, "
-    "🔀 la sposta di fase (/giornate nascoste per rivedere le nascoste)\n"
-    "/partite <i>id</i> – elenco partite in testo; in privato chiede se aggiornare il tabellone e se mandarlo nel gruppo\n"
-    "/tabellone_imposta [<i>evento</i>] – incolla gli accoppiamenti del 1° turno (tabellone dell'evento)\n"
-    "/tabellone [<i>evento</i>] – immagine del tabellone con i risultati salvati\n"
-    "/aggiungi_mail [<i>indirizzi</i>] – email a cui mandare il tabellone: dopo «Aggiorno il tabellone?» FULL o LIGHT "
-    "il bot chiede se mandarlo anche per mail. Senza indirizzi mostra l'elenco (🗑 per togliere)\n"
-    "/risultati_giornata <i>id</i> – inserisci i vincitori (riprende da dove eri rimasto)\n"
-    "/risultati_giornata <i>id</i> tutte – rivedi/correggi tutti i risultati\n"
-    "/risultato_partita <i>id_partita</i> – dai/correggi il risultato di una sola partita (o tocca ✏️ in /giornate)\n"
-    "/leggi_risultati [<i>id</i>] – legge dal sito PDC i risultati mancanti delle giornate con i sondaggi lanciati "
-    "(o solo di quella), domande extra comprese (+180, AVG, chiusura), e li salva con ✅ (o tocca 🎯 in /giornate)\n"
-    "/start_poll – live score: a ogni set vinto scrive il punteggio nella chat generale del gruppo e a fine partita "
-    "salva il risultato · "
-    "/stop_poll – lo spegne\n"
-    "/cerca_risultati <i>id</i> – cerca su TheSportsDB i risultati mancanti della giornata (o tocca 🔎 in /giornate)\n"
-    "📋 <i>incolla in chat i risultati copiati da diretta.it</i> – il bot li abbina alle partite e li salva con ✅\n"
-    "📷 <i>manda uno o più screenshot di diretta.it</i> – partite finite: propone i risultati da salvare; "
-    "da giocare: dice quali sono già in una giornata e crea le altre (anche dentro /crea_giornata)\n"
-    "Risultato: tocca il vincitore e poi i punti, oppure scrivi i punti <code>2 3</code> (giocatore 1, giocatore 2)\n"
-    "/delete_event <i>id o nome</i> – elimina un evento (con o senza le sue giornate)\n"
-    "/delete_session <i>id</i> – elimina una giornata con partite e voti\n"
-    "/delete_match <i>id_giornata</i> [<i>n° partita</i>] – elimina una partita e i suoi voti\n"
-    "/modifica_partita <i>id_partita</i> <i>Giocatore 1 - Giocatore 2</i> – corregge i nomi, la partita resta "
-    "in programma; se il sondaggio è già nel gruppo chiede se rilanciarlo (i voti vecchi si cancellano)\n"
-    "/escludi_partita <i>id_partita</i> – cancella i voti di quella partita (e delle sue extra): non conta in "
-    "classifica, ma resta in programma\n"
-    "/aggiungi_voto <i>@username</i> – vota per conto di un utente (in privato, a bottoni): partite col sondaggio "
-    "pubblicato, anche chiuso, finché non c'è il risultato; nel sondaggio di Telegram non si vede, ma conta per punti e classifiche\n"
-    f"🏆 <i>riga</i> <code>WINNER</code> <i>nell'elenco partite</i> – sondaggio in più «chi vince l'evento» con i giocatori "
-    f"della giornata (vale {WINNER_POINTS} punti)\n"
-    "/aggiungi_winner <i>id</i> – aggiunge quel sondaggio a una giornata già creata (se già lanciata: "
-    "poi /lancia_sondaggi <i>id</i> mancanti)\n\n"
-    "<b>Feedback (admin)</b>\n"
-    "/crea_feedback – crea un feedback: domande e risposte, una alla volta\n"
-    "/risultati_feedback [<i>id</i>] – percentuali per domanda (senza id: elenco)\n"
-    "/risultati_feedback <i>id</i> <i>n° domanda</i> – chi ha votato cosa\n"
-    "/consigli [<i>id</i>] – nel gruppo: invito con il bottone per rispondere (default: l'ultimo)\n"
-    "/suggerimenti – in privato: ✍️ Messaggio (prepara il post per il gruppo con il tasto che apre il bot, "
-    "con anteprima) oppure 📋 Risposte (suggerimenti ricevuti, raggruppati per persona). "
-    "Ogni nuovo suggerimento ti arriva subito in privato\n\n"
-    "<b>Comandi admin (nel gruppo)</b>\n"
-    "/lancia_sondaggi <i>id</i> – muta il gruppo, pubblica copertina e sondaggi e avvisa in privato chi ha "
-    "attivato 🔔 in /impostazioni\n"
-    "/lancia_sondaggi <i>id</i> mancanti – pubblica solo i sondaggi non andati a buon fine (es. Timed out)\n"
-    "/muta, /smuta – muta/smuta il gruppo a mano\n\n"
-    "<b>Quanti siamo (admin)</b>\n"
-    "/quantisiamo – post «Quanti siamo?» con il tasto che apre 3 domande in privato (regione, soft/steel, AVG). "
-    "In privato mostra l'anteprima e chiede se mandarlo nel gruppo; nel gruppo lo pubblica subito\n"
-    "/stats_chisiamo – in privato: percentuali delle risposte\n\n"
-    "<b>Pick your Premier League (admin)</b>\n"
-    "/pick_premier – nel gruppo, dentro il topic: immagine con il tasto «Fai le tue scelte» (10 giocatori dai "
-    "primi 60 del ranking, in privato) e sotto il messaggio con votanti e voti, che si aggiorna da solo. "
-    "In privato mostra l'anteprima\n"
-    "/pick_premier chiudi, /pick_premier apri – blocca o riapre le scelte\n\n"
-    "<b>Classifiche (admin)</b>\n"
-    "Ogni /ranking… lanciato da admin chiede: immagine sì/no, tag sì/no. In privato mostra "
-    "l'anteprima e poi chiede se mandarla sul gruppo; nel gruppo la pubblica subito.\n\n"
-)
-HELP_ALL = (
-    "<b>Comandi per tutti</b>\n"
-    "/ranking – classifica globale (aggiungi <i>txt</i> per averla solo come testo)\n"
-    "/ranking_evento [<i>id o nome</i>] – classifica di un evento (default: quello in corso o l'ultimo)\n"
-    "/ranking_giornata [<i>id</i>] – classifica di una giornata (default: l'ultima)\n"
-    "/ranking_fase [<i>id</i>] – classifica di una fase dell'evento (default: quella corrente)\n"
-    "/classifica_finale [<i>id o nome</i>] – podio dell'evento (1° al centro, 2° a sinistra, 3° a destra)\n"
-    "/ranking_txt, /ranking_evento_txt, /ranking_giornata_txt – come sopra, solo testo e senza tag @\n"
-    "/miei_voti – in privato: i tuoi voti giornata per giornata, con i punti presi su ogni partita "
-    "([ x ] = risultato non ancora inserito); ◀️ ▶️ per le altre giornate, 📅 Oggi per tornare a oggi\n"
-    "/impostazioni – in privato: scegli se essere taggato con la @ in classifica e se ricevere "
-    "🔔 l'avviso in privato quando escono i sondaggi\n"
-    "/suggerimento – in privato: scrivi un suggerimento per migliorare il gruppo e i sondaggi\n"
-    "/mio_id – mostra il tuo ID Telegram\n"
-    "/ping – il bot risponde pong, con il tasto 🌐 Apri sito per svegliarlo quando dorme\n"
-    "/version – la versione del bot online (commit GitHub) e da quando è acceso"
-)
+def _help_menu_kb() -> InlineKeyboardMarkup:
+    btns = [InlineKeyboardButton(g.title, callback_data=f"hp:{g.key}") for g in helptext.GROUPS]
+    return InlineKeyboardMarkup([btns[i:i + 2] for i in range(0, len(btns), 2)])
+
+
+async def send_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """/help: in privato l'admin riceve tutti i comandi con un tasto per gruppo; gli altri, e chiunque nel gruppo,
+    solo i comandi per tutti."""
+    if not is_admin(update, ctx):
+        await reply(update, helptext.everyone())
+    elif update.effective_chat.type != ChatType.PRIVATE:
+        await reply(update, helptext.everyone() + "\n\n👮 I comandi admin sono in /help in privato con il bot.")
+    else:
+        await reply(update, helptext.overview(), reply_markup=_help_menu_kb())
+
+
+async def cb_help(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Tasti di /help: hp:<gruppo> apre le spiegazioni, hp:all torna all'elenco completo."""
+    q = update.callback_query
+    await q.answer()
+    if not is_admin(update, ctx):
+        return
+    group = helptext.BY_KEY.get(q.data.split(":")[1])
+    if group:
+        text = helptext.group_page(group)
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Tutti i comandi", callback_data="hp:all")]])
+    else:
+        text, kb = helptext.overview(), _help_menu_kb()
+    try:
+        await q.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=kb, disable_web_page_preview=True)
+    except BadRequest:
+        pass  # messaggio uguale
 
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -721,8 +651,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if kind == "fbd" and len(nums) == 2 and all(n.isdigit() for n in nums) and is_admin(update, ctx):
             await send_feedback_detail(update, ctx, int(nums[0]), int(nums[1]))
             return
-    text = "🎯 <b>Bot sondaggi freccette</b>\n\n" + (HELP_ADMIN if is_admin(update, ctx) else "") + HELP_ALL
-    await reply(update, text)
+    await send_help(update, ctx)
 
 
 async def cmd_theme(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5785,6 +5714,7 @@ def setup(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(cb_feedback_answer, pattern=r"^fba:"))
     app.add_handler(CallbackQueryHandler(cb_feedback_redo, pattern=r"^fbr:"))
     app.add_handler(CommandHandler(["start", "help", "aiuto"], cmd_start))
+    app.add_handler(CallbackQueryHandler(cb_help, pattern=r"^hp:"))
     app.add_handler(CommandHandler("mio_id", cmd_my_id))
     app.add_handler(CommandHandler("ping", cmd_ping))
     app.add_handler(CommandHandler("version", cmd_version))
@@ -5879,6 +5809,7 @@ def setup(app: Application) -> None:
 
 
 BOT_COMMANDS_PRIVATE = [
+    ("help", "Tutti i comandi, divisi per gruppi"),
     ("start_event", "Apri un evento: /start_event nome"),
     ("end_event", "Chiudi l'evento in corso"),
     ("eventi", "Elenco eventi"),
@@ -5925,6 +5856,7 @@ BOT_COMMANDS_PRIVATE = [
     ("version", "Versione del bot online"),
 ]
 BOT_COMMANDS_GROUP = [
+    ("help", "Elenco dei comandi"),
     ("ranking", "Classifica globale"),
     ("ranking_evento", "Classifica dell'evento in corso"),
     ("ranking_fase", "Classifica della fase in corso"),

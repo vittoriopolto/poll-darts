@@ -63,6 +63,7 @@ Stack: Python 3.12 · python-telegram-bot 22 · Postgres (Neon) · deploy su Ren
 | gruppo con topic (admin) | `/topic_ranking_wdc` | come sopra, per la **classifica generale** dell'evento (Ranking WDC). Ogni volta che la classifica di fase va nel gruppo, il bot cancella qui la classifica generale precedente e manda quella nuova (immagini, senza tag, senza chiedere). Anche `/ranking_evento` pubblicata dall'admin va qui e rimpiazza la precedente. `/topic_ranking_wdc no` per toglierlo |
 | privato (tutti) | `/impostazioni` | stato del tag con i bottoni ✅ Start Tag / 🛑 Stop Tag: con lo stop in classifica (testo, immagine, risultati feedback) compari col nome senza @, quindi niente notifica. Di default il tag è attivo. Sotto, 🔔 Attiva notifiche / 🔕 Disattiva notifiche: chi le attiva riceve in privato «Sondaggi pubblicati» con il tasto 🗳️ Vai a votare (apre il gruppo sul primo sondaggio). Di default spente; chi blocca il bot viene tolto dagli avvisi |
 | privato (admin) | `/notifica [ID]` | rimanda a mano l'avviso in privato della giornata (default: l'ultima lanciata) |
+| ovunque | `/help` | tutti i comandi divisi per gruppi. L'admin in privato ha l'elenco completo e un tasto per gruppo con le spiegazioni; gli altri (e chiunque nel gruppo) vedono solo i comandi per tutti. I testi sono in `pdc/helptext.py` |
 | ovunque | `/mio_id` | mostra il tuo ID Telegram (serve per `ADMIN_IDS`) |
 | ovunque | `/version` | commit GitHub in esecuzione (hash, titolo, data) e da quando il bot è acceso: serve a controllare se un rilascio è online |
 
