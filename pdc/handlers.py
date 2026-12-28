@@ -5553,7 +5553,8 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 # ---------------------------------------------------------------- registrazione
 
 # ---------------------------------------------------------------- live score nel gruppo
-# /start_poll legge i punteggi PDC ogni live.INTERVAL secondi e a ogni set vinto scrive nel topic generale.
+# /start_poll legge i punteggi PDC ogni live.INTERVAL secondi; a ogni set vinto salva l'eventuale
+# risultato finale, aspetta live.SEND_DELAY secondi e scrive nel topic generale.
 # Il giro a vuoto non usa mai il database (che deve poter andare in pausa): lo stato sta in bot_data. Nel DB si
 # salvano solo i risultati delle partite finite e che è acceso, per ripartire da solo dopo un riavvio del bot.
 
@@ -5624,10 +5625,8 @@ async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not news:
         return
     names = await _live_names(ctx, news)
+    saved = data.setdefault("live_saved", set())  # se l'invio nel gruppo si ripete, il risultato no
     for m in news:
-        if ctx.job.removed:  # /stop_poll arrivato nel frattempo
-            return
-        saved = data.setdefault("live_saved", set())  # se l'invio nel gruppo si ripete, il risultato no
         if live.winner(m, names) and m.id not in saved:
             saved.add(m.id)
             try:
@@ -5639,6 +5638,10 @@ async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
                                                       "controlla con /leggi_risultati")
                 except TelegramError:
                     pass
+    await asyncio.sleep(live.SEND_DELAY)  # una sola attesa anche con più partite: il giro resta sotto il minuto
+    for m in news:
+        if ctx.job.removed:  # /stop_poll arrivato nel frattempo
+            return
         try:
             await ctx.bot.send_message(group, live.message(m, names), parse_mode=ParseMode.HTML)
         except TimedOut:  # di solito Telegram l'ha pubblicato lo stesso: riprovare farebbe un doppione
