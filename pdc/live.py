@@ -18,6 +18,7 @@ log = logging.getLogger(__name__)
 
 TOURNAMENT = os.environ.get("LIVE_TOURNAMENT", "10873")  # 10873 = Mondiale 2026/27
 INTERVAL = int(os.environ.get("LIVE_POLL_SECONDS", "60"))
+SEND_DELAY = int(os.environ.get("LIVE_SEND_DELAY", "30"))  # secondi tra la lettura e il messaggio nel gruppo
 LIVE_URL = ("https://firestore.googleapis.com/v1/projects/professional-darts-corporation/databases/(default)"
             "/documents/tournaments/{}/matches?pageSize=300")
 

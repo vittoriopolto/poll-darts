@@ -120,6 +120,14 @@ def run(monkeypatch):
         return live.parse_names(CALENDAR)
     monkeypatch.setattr(live, "fetch_names", names)
     data["db"] = GamesDB()
+    waits = []
+
+    async def sleep(seconds):  # niente attese vere: si annota cosa era già successo
+        waits.append((seconds, len(bot.sent), list(data["db"].saved)))
+        if waits_hook:
+            waits_hook.pop()()
+    waits_hook = []
+    monkeypatch.setattr(h, "asyncio", NS(sleep=sleep))
 
     def tick(answer):
         async def fetch():
@@ -130,7 +138,7 @@ def run(monkeypatch):
         before = len(bot.sent)
         asyncio.run(h.live_tick(ctx))
         return bot.sent[before:]
-    return NS(tick=tick, bot=bot, ctx=ctx, games=data["db"])
+    return NS(tick=tick, bot=bot, ctx=ctx, games=data["db"], waits=waits, during_wait=waits_hook)
 
 
 def test_tick_one_message_per_set(run):
@@ -144,6 +152,21 @@ def test_tick_one_message_per_set(run):
     assert private[0] == ADMIN and "Risultato salvato in <b>#1 G1" in private[1]
     assert run.games.saved == [(10, 2, 1, 3)]  # solo la giornata di oggi, nell'ordine dei giocatori del bot
     assert run.tick([M("1", 3, 1, False)]) == []
+
+
+def test_result_saved_before_the_wait_and_message_after(run):
+    run.tick([M("1", 2, 0), M("5", 0, 0)])
+    assert run.waits == []  # nessuna novità, nessuna attesa
+    sent = run.tick([M("1", 3, 0), M("5", 1, 0)])
+    # una sola attesa di 30 secondi: prima il salvataggio e l'avviso in privato, dopo i due messaggi nel gruppo
+    assert run.waits == [(30, 1, [(10, 2, 0, 3)])]
+    assert [c for c, *_ in sent] == [ADMIN, GROUP, GROUP]
+
+
+def test_stop_during_the_wait(run):
+    run.tick([M("1", 0, 0)])
+    run.during_wait.append(lambda: setattr(run.ctx.job, "removed", True))
+    assert run.tick([M("1", 1, 0)]) == []
 
 
 def test_tick_retries_and_warns_admin_once(run):
