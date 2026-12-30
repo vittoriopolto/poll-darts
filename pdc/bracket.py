@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .livescore import name_score
+from .livescore import same_player_score
 from .parsing import ParseError
 
 # Bandiere emoji -> codice a 3 lettere usato per disegnarle.
@@ -138,8 +138,8 @@ def _find_result(p1: Player, p2: Player, matches) -> tuple[int, int | None, int 
     for m in matches:
         if m.winner not in (1, 2):
             continue
-        straight = min(name_score(p1.name, m.player1), name_score(p2.name, m.player2))
-        swapped = min(name_score(p1.name, m.player2), name_score(p2.name, m.player1))
+        straight = min(same_player_score(p1.name, m.player1), same_player_score(p2.name, m.player2))
+        swapped = min(same_player_score(p1.name, m.player2), same_player_score(p2.name, m.player1))
         score = max(straight, swapped)
         if score == 0 or score < best:
             continue

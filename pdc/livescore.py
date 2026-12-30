@@ -81,6 +81,19 @@ def name_score(ours: str, theirs: str) -> int:
     return 0
 
 
+def same_player_score(ours: str, theirs: str) -> int:
+    """Come name_score, ma 0 se combacia solo il cognome e i nomi sono diversi (Ross Smith / Michael Smith).
+
+    Bastano iniziali uguali: 'Dave Chisnall' = 'David Chisnall'."""
+    score = name_score(ours, theirs)
+    if score == 1:
+        a, b = _tokens(ours), _tokens(theirs)
+        rest_a, rest_b = [t for t in a if t not in b], [t for t in b if t not in a]
+        if rest_a and rest_b and not {t[0] for t in rest_a} & {t[0] for t in rest_b}:
+            return 0
+    return score
+
+
 def parse_results(text: str) -> list[tuple[str, int, int, str, str]]:
     """Righe 'Nome A 6-4 Nome B' -> (nome_a, punti_a, punti_b, nome_b, riga)."""
     out = []
@@ -145,8 +158,8 @@ def match_results(matches, results) -> dict[int, Found]:
     for m in matches:
         best, cands = 0, []
         for a, sa, sb, b, line in results:
-            straight = min(name_score(m.player1, a), name_score(m.player2, b))
-            swapped = min(name_score(m.player1, b), name_score(m.player2, a))
+            straight = min(same_player_score(m.player1, a), same_player_score(m.player2, b))
+            swapped = min(same_player_score(m.player1, b), same_player_score(m.player2, a))
             if straight >= swapped:
                 score, s1, s2 = straight, sa, sb
             else:

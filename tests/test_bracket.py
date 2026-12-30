@@ -109,3 +109,17 @@ def test_light_start_missing_old_result_and_small_draw():
     small = bracket.build_rounds(players[:16], [])
     small[0][0].winner = 1
     assert bracket.light_start(small) == 0   # 4 partite per lato: sempre tutto
+
+
+def test_same_surname_does_not_reuse_old_result():
+    """Mondiale 2026/27: Anderson-Michael Smith del 2° turno non vale come Anderson-Ross Smith dei quarti."""
+    _, players = bracket.parse_draw("Gary Anderson - Jurjen van der Velde\nMichael Smith - Brody Klinge\n"
+                                    "Ross Smith - Rob Owen\nDave Chisnall - Lisa Ashton")
+    ms = [NS(player1="Gary Anderson", player2="Jurjen van der Velde", winner=1, score1=3, score2=0),
+          NS(player1="Michael Smith", player2="Brody Klinge", winner=1, score1=3, score2=0),
+          NS(player1="Ross Smith", player2="Rob Owen", winner=1, score1=3, score2=0),
+          NS(player1="David Chisnall", player2="Lisa Ashton", winner=1, score1=3, score2=0),
+          NS(player1="Gary Anderson", player2="Michael Smith", winner=1, score1=3, score2=0),
+          NS(player1="Ross Smith", player2="Dave Chisnall", winner=1, score1=3, score2=1)]
+    final = bracket.build_rounds(players, ms)[-1][0]
+    assert (final.p1.name, final.p2.name, final.winner) == ("Gary Anderson", "Ross Smith", None)

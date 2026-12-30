@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from . import live, pdcapi
 from .bracket import round_names
-from .livescore import name_score
+from .livescore import same_player_score
 
 log = logging.getLogger(__name__)
 
@@ -158,7 +158,8 @@ def day_title(slots: list[Slot], day: date, number: int) -> str:
 
 def pair_score(a1: str, a2: str, b1: str, b2: str) -> int:
     """Quanto due partite sono la stessa (0 = no), anche con i giocatori invertiti."""
-    return max(min(name_score(a1, b1), name_score(a2, b2)), min(name_score(a1, b2), name_score(a2, b1)))
+    return max(min(same_player_score(a1, b1), same_player_score(a2, b2)),
+               min(same_player_score(a1, b2), same_player_score(a2, b1)))
 
 
 def find_slot(p1: str, p2: str, slots: list[Slot]) -> Slot | None:
