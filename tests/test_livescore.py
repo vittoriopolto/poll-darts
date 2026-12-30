@@ -128,3 +128,10 @@ def test_diretta_initials_vs_full_names():
     assert (found[2].winner, found[2].score1) == (1, 6)
     assert (found[3].winner, found[3].score1, found[3].score2) == (2, 3, 6)
     assert 4 not in found
+
+
+def test_same_surname_different_first_name():
+    rows = ls.parse_results("Gary Anderson 3-0 Michael Smith")
+    assert ls.match_results([M(1, "Gary Anderson", "Ross Smith")], rows) == {}
+    assert ls.match_results([M(1, "Anderson", "Smith M.")], rows)[1].winner == 1
+    assert ls.same_player_score("Dave Chisnall", "David Chisnall") == 1
