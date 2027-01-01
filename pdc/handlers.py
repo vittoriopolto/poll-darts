@@ -5576,38 +5576,105 @@ async def _live_names(ctx: ContextTypes.DEFAULT_TYPE, matches: list[live.LiveMat
 LIVE_SAVE_WINDOW = timedelta(hours=36)  # giornate in cui cercare la partita appena finita
 
 
-async def _save_live_result(ctx: ContextTypes.DEFAULT_TYPE, m: live.LiveMatch, info: live.Info, admin: int) -> None:
-    """Partita finita: salva vincitore e set come /risultati_giornata e avvisa l'admin in privato.
+LIVE_EXTRAS_WAIT = timedelta(minutes=15)  # oltre, le statistiche si leggono a mano con /leggi_risultati
 
-    Un risultato già inserito non si tocca. Le domande extra restano a /leggi_risultati (statistiche definitive)."""
-    d = db(ctx)
-    fixture = pdcapi.Fixture(m.id, info.home, info.away, *m.sets)
-    now = now_utc()
-    done, known = [], False
+
+async def _live_games(ctx: ContextTypes.DEFAULT_TYPE, fixture: pdcapi.Fixture) -> list[tuple]:
+    """La partita PDC nelle giornate lanciate di questi giorni: [(giornata, partita, risultato, ordine invertito)]."""
+    d, now, out = db(ctx), now_utc(), []
     for s in await d.list_sessions(30, by_start=True):
         if not s.launched_at or not now - LIVE_SAVE_WINDOW <= s.starts_at <= now:
             continue
-        matches = await d.get_matches(s.id)
-        games = {g.id: g for g in matches if not g.options}
-        for mid, (_, found, _) in pdcapi.match_fixtures(list(games.values()), [fixture]).items():
-            known = True
-            if games[mid].winner is None:
-                await d.set_winner(mid, found.winner, found.score1, found.score2)
-                done.append((s, _found_text(games[mid], found)))
-    if not done:
-        if not known:
-            await ctx.bot.send_message(admin, f"⚠️ {escape(fixture.line)}: partita finita, ma non la trovo nelle "
-                                              "giornate lanciate, quindi non ho salvato il risultato.",
-                                       parse_mode=ParseMode.HTML)
-        return
-    for s, text in done:
-        matches = await d.get_matches(s.id)
-        extras = any(x.is_extra and x.winner is None for x in matches)
-        await ctx.bot.send_message(admin, f"💾 Risultato salvato in <b>#{s.id} {escape(s.name)}</b>\n{text}"
-                                   + (f"\n\nPer le domande extra: /leggi_risultati {s.id}" if extras else ""),
+        games = {g.id: g for g in await d.get_matches(s.id) if not g.options}
+        for mid, (_, found, swapped) in pdcapi.match_fixtures(list(games.values()), [fixture]).items():
+            out.append((s, games[mid], found, swapped))
+    return out
+
+
+async def _open_extras(ctx: ContextTypes.DEFAULT_TYPE, s: Session, game: Match) -> list[Match]:
+    """Domande extra della partita ancora senza risposta."""
+    return [x for x in await db(ctx).get_matches(s.id) if x.is_extra and x.parent_id == game.id and x.winner is None]
+
+
+async def _live_session_done(ctx: ContextTypes.DEFAULT_TYPE, s: Session, admin: int) -> None:
+    if not _missing_any(await db(ctx).get_matches(s.id)):
+        await _ask_next(ctx, admin, s.id, "m", 0)  # giornata completa: riepilogo e 📣 Pubblica
+
+
+async def _save_live_result(ctx: ContextTypes.DEFAULT_TYPE, fixture: pdcapi.Fixture, admin: int) -> bool:
+    """Partita finita: salva vincitore e set come /risultati_giornata e avvisa l'admin in privato.
+
+    Un risultato già inserito non si tocca. Ritorna True se restano domande extra da salvare (_save_live_extras)."""
+    games = await _live_games(ctx, fixture)
+    if not games:
+        await ctx.bot.send_message(admin, f"⚠️ {escape(fixture.line)}: partita finita, ma non la trovo nelle "
+                                          "giornate lanciate, quindi non ho salvato il risultato.",
                                    parse_mode=ParseMode.HTML)
-        if not _missing_any(matches):
-            await _ask_next(ctx, admin, s.id, "m", 0)  # giornata completa: riepilogo e 📣 Pubblica
+        return False
+    waiting = False
+    for s, game, found, _ in games:
+        extras = bool(await _open_extras(ctx, s, game))
+        waiting = waiting or extras
+        if game.winner is None:
+            await db(ctx).set_winner(game.id, found.winner, found.score1, found.score2)
+            await ctx.bot.send_message(
+                admin, f"💾 Risultato salvato in <b>#{s.id} {escape(s.name)}</b>\n{_found_text(game, found)}"
+                       + ("\n\n⏳ Le domande extra le salvo tra un paio di minuti, con le statistiche definitive."
+                          if extras else ""), parse_mode=ParseMode.HTML)
+            await _live_session_done(ctx, s, admin)
+    return waiting
+
+
+async def _save_live_extras(ctx: ContextTypes.DEFAULT_TYPE, fixture: pdcapi.Fixture, stats: pdcapi.Stats,
+                            admin: int) -> None:
+    """Statistiche definitive: salva le risposte delle domande extra (quelle già inserite non si toccano)."""
+    for s, game, _, swapped in await _live_games(ctx, fixture):
+        lines, saved = [], False
+        for x in await _open_extras(ctx, s, game):
+            answer = pdcapi.extra_answer(x.kind, stats, swapped, len(x.options or []) > 2)
+            if answer is not None:
+                await db(ctx).set_winner(x.id, answer)
+                saved = True
+            lines.append(_pdc_extra_line(x, answer, stats).strip() + _pdc_stats_hint(x.kind, stats, swapped))
+        if not lines:
+            continue
+        head = "💾 Extra salvate" if saved else "⚠️ Extra da decidere"
+        await ctx.bot.send_message(admin, f"{head} in <b>#{s.id} {escape(s.name)}</b>\n{escape(game.label())}\n"
+                                   + "\n".join(lines), parse_mode=ParseMode.HTML)
+        if saved:
+            await _live_session_done(ctx, s, admin)
+
+
+async def _live_warn(ctx: ContextTypes.DEFAULT_TYPE, admin: int, text: str) -> None:
+    try:
+        await ctx.bot.send_message(admin, text, parse_mode=ParseMode.HTML)
+    except TelegramError:
+        pass
+
+
+async def _live_extras(ctx: ContextTypes.DEFAULT_TYPE, matches: list[live.LiveMatch], admin: int) -> None:
+    """Partite finite in attesa delle extra: si salvano quando la PDC ha chiuso la partita e le statistiche sono
+    uguali in due letture di fila (subito dopo l'ultimo leg potrebbero mancare gli ultimi tiri)."""
+    waiting = ctx.application.bot_data.setdefault("live_extras", {})  # ID partita -> [Fixture, statistiche, scadenza]
+    for m in matches:
+        if m.id not in waiting:
+            continue
+        fixture, last, until = waiting[m.id]
+        now_stats = None if m.playing else m.stats
+        if now_stats is not None and now_stats == last:
+            del waiting[m.id]
+            try:
+                await _save_live_extras(ctx, fixture, now_stats, admin)
+            except Exception:
+                log.exception("live score %s: salvataggio delle extra", m.id)
+                await _live_warn(ctx, admin, "⚠️ Live score: problema nel salvare le domande extra, "
+                                             "controlla con /leggi_risultati")
+        elif now_utc() > until:
+            del waiting[m.id]
+            await _live_warn(ctx, admin, f"⚠️ {escape(fixture.line)}: statistiche PDC non definitive, le domande "
+                                         "extra non sono salvate. Riprova più tardi con /leggi_risultati")
+        else:
+            waiting[m.id][1] = now_stats
 
 
 async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -5621,6 +5688,7 @@ async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if seen is None:  # prima lettura: i set già giocati non si annunciano
         data["live_seen"] = {m.id: m.sets for m in matches}
         return
+    await _live_extras(ctx, matches, admin)
     news = live.new_sets(seen, matches)
     if not news:
         return
@@ -5630,14 +5698,15 @@ async def live_tick(ctx: ContextTypes.DEFAULT_TYPE) -> None:
         if live.winner(m, names) and m.id not in saved:
             saved.add(m.id)
             try:
-                await _save_live_result(ctx, m, live.info(m, names), admin)
+                who = live.info(m, names)
+                fixture = pdcapi.Fixture(m.id, who.home, who.away, *m.sets)
+                if await _save_live_result(ctx, fixture, admin):
+                    data.setdefault("live_extras", {})[m.id] = [fixture, None if m.playing else m.stats,
+                                                                now_utc() + LIVE_EXTRAS_WAIT]
             except Exception:  # il messaggio nel gruppo esce comunque
                 log.exception("live score %s: salvataggio del risultato", m.id)
-                try:
-                    await ctx.bot.send_message(admin, "⚠️ Live score: problema nel salvare un risultato, "
-                                                      "controlla con /leggi_risultati")
-                except TelegramError:
-                    pass
+                await _live_warn(ctx, admin, "⚠️ Live score: problema nel salvare un risultato, "
+                                             "controlla con /leggi_risultati")
     await asyncio.sleep(live.SEND_DELAY)  # una sola attesa anche con più partite: il giro resta sotto il minuto
     for m in news:
         if ctx.job.removed:  # /stop_poll arrivato nel frattempo
@@ -5730,6 +5799,7 @@ async def cmd_stop_poll(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update, ctx):
         return
     was_on = _stop_live_jobs(ctx.application)
+    ctx.application.bot_data.pop("live_extras", None)
     await db(ctx).delete_setting(LIVE_KEY)
     await _live_reply(update, ctx, "🔴 <b>Live score spento</b>." if was_on else "Il live score era già spento.")
 

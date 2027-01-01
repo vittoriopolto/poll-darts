@@ -117,7 +117,7 @@ GROUPS = (
             "Cerca su TheSportsDB i risultati mancanti della giornata (anche da 🔎 in /giornate)."),
         Cmd("/start_poll", "accende il live score",
             detail="A ogni set vinto scrive il punteggio nella chat generale del gruppo; a fine partita salva il "
-                   "risultato."),
+                   "risultato e, un paio di minuti dopo, le domande extra (+180, AVG, chiusura)."),
         Cmd("/stop_poll", "spegne il live score"),
     ), (
         "🎯 Per dare un risultato: tocca il vincitore e poi i punti, oppure scrivi i punti <code>2 3</code> "
