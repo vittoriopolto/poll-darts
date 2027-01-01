@@ -6,7 +6,9 @@ Due indirizzi pubblici (gli stessi che usa pdc.tv):
            https://tournaments.darts.web.gc.pdcservices.co.uk/v2/<torneo>          (stages -> fixtures con
            stato 'Fixture'/'Live'/'Result', punteggi e vincitore)
 * partita: https://fixtures.darts.web.gc.pdcservices.co.uk/v2/<partita>/timeline  (fixtureMeta: media,
-           180, chiusura più alta… per ogni giocatore; può mancare per qualche ora dopo la fine)
+           180, chiusura più alta… per ogni giocatore; dal 19/12/2026 è sempre vuota)
+* scheda Firestore della partita, la fonte della pagina pdc.tv/matches/<partita> (stats.home/away:
+           average3Darts, scores180s, highestCheckout): si usa quando la timeline non ha le statistiche
 
 Le partite PDC si abbinano a quelle del bot confrontando i nomi, come per TheSportsDB (livescore.py).
 """
@@ -26,6 +28,8 @@ log = logging.getLogger(__name__)
 
 TOURNAMENTS_URL = "https://tournaments.darts.web.gc.pdcservices.co.uk/v2"
 FIXTURES_URL = "https://fixtures.darts.web.gc.pdcservices.co.uk/v2"
+FIRESTORE_MATCH_URL = ("https://firestore.googleapis.com/v1/projects/professional-darts-corporation/databases/(default)"
+                       "/documents/tournaments/{}/matches/{}")
 TIMEOUT = 10
 
 
@@ -41,6 +45,7 @@ class Fixture:
     player2: str
     score1: int
     score2: int
+    tournament: str = ""  # id del torneo PDC (serve per le statistiche dal database Firestore)
 
     @property
     def line(self) -> str:
@@ -77,7 +82,9 @@ def _name(p: dict | None) -> str:
 def parse_tournament(data: dict) -> list[Fixture]:
     """Partite finite ('Result') di un torneo, con entrambi i giocatori e un vincitore."""
     out = []
-    stages = ((data or {}).get("data") or {}).get("attributes", {}).get("stages") or []
+    attrs = ((data or {}).get("data") or {}).get("attributes", {})
+    tid = str(attrs.get("tournamentID") or ((data or {}).get("data") or {}).get("id") or "")
+    stages = attrs.get("stages") or []
     for st in stages:
         for f in st.get("fixtures") or []:
             if f.get("status") != "Result":
@@ -86,7 +93,7 @@ def parse_tournament(data: dict) -> list[Fixture]:
             s1, s2 = f.get("participant1Score"), f.get("participant2Score")
             if not p1 or not p2 or not isinstance(s1, int) or not isinstance(s2, int) or s1 == s2:
                 continue
-            out.append(Fixture(str(f.get("fixtureID")), p1, p2, s1, s2))
+            out.append(Fixture(str(f.get("fixtureID")), p1, p2, s1, s2, tid))
     return out
 
 
@@ -130,10 +137,43 @@ async def finished_fixtures(days: list[date]) -> list[Fixture]:
     return out
 
 
-async def fetch_stats(fixture_id: str) -> Stats | None:
-    """Statistiche di una partita PDC (None se non ancora pubblicate o se il sito non risponde)."""
+def parse_firestore_stats(data: dict, fixture: Fixture) -> Stats | None:
+    """Statistiche dalla scheda Firestore della partita (quella che mostra pdc.tv/matches/<id>).
+
+    'home'/'away' sono i nomi dei giocatori: si abbinano a giocatore 1/2 della PDC per nome."""
+    from .live import _value  # stesso formato Firestore del live score
     try:
-        return parse_stats(await _fetch(f"{FIXTURES_URL}/{urllib.parse.quote(fixture_id)}/timeline"))
+        f = {k: _value(v) for k, v in (data or {})["fields"].items()}
+        st = f["stats"]
+        h, a = st["home"], st["away"]
+        home = (float(h["average3Darts"]), int(h["scores180s"]), int(h.get("highestCheckout") or 0))
+        away = (float(a["average3Darts"]), int(a["scores180s"]), int(a.get("highestCheckout") or 0))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    straight = min(livescore.name_score(fixture.player1, str(f.get("home") or "")),
+                   livescore.name_score(fixture.player2, str(f.get("away") or "")))
+    swapped = min(livescore.name_score(fixture.player1, str(f.get("away") or "")),
+                  livescore.name_score(fixture.player2, str(f.get("home") or "")))
+    if swapped > straight:
+        home, away = away, home
+    return Stats(avg=(home[0], away[0]), n180=(home[1], away[1]), checkout=(home[2], away[2]))
+
+
+async def fetch_stats(fixture: Fixture) -> Stats | None:
+    """Statistiche di una partita PDC: prima dal sito PDC, poi (se lì mancano, come dal 19/12/2026) dal database
+    Firestore che usa la pagina pdc.tv/matches/<id>. None se non ci sono o se non risponde nessuno."""
+    fid = urllib.parse.quote(fixture.id)
+    try:
+        st = parse_stats(await _fetch(f"{FIXTURES_URL}/{fid}/timeline"))
+        if st is not None:
+            return st
+    except FetchError:
+        pass
+    if not fixture.tournament:
+        return None
+    try:
+        return parse_firestore_stats(
+            await _fetch(FIRESTORE_MATCH_URL.format(urllib.parse.quote(fixture.tournament), fid)), fixture)
     except FetchError:
         return None
 

@@ -3141,7 +3141,7 @@ async def cmd_pdc_results(update: Update, ctx: ContextTypes.DEFAULT_TYPE) -> Non
         linked = pdcapi.match_fixtures([m for m in matches if not m.options], fixtures)
         # statistiche solo per le partite con domande extra ancora senza risposta
         need = list({x.parent_id for x in matches if x.is_extra and x.winner is None and x.parent_id in linked})
-        stats = dict(zip(need, await asyncio.gather(*(pdcapi.fetch_stats(linked[i][0].id) for i in need))))
+        stats = dict(zip(need, await asyncio.gather(*(pdcapi.fetch_stats(linked[i][0]) for i in need))))
         text, p, w = _pdc_session_block(s, matches, linked, stats)
         blocks.append(text)
         pending.update(p)
