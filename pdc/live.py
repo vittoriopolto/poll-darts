@@ -32,6 +32,7 @@ class LiveMatch:
     away: str
     sets: Score
     playing: bool
+    stats: pdcapi.Stats | None = None  # nell'ordine home / away
 
 
 @dataclass(frozen=True)
@@ -59,9 +60,9 @@ def parse_live(data: dict) -> list[LiveMatch]:
     for doc in (data or {}).get("documents") or []:
         try:
             f = {k: _value(v) for k, v in doc["fields"].items()}
-            sets = f["setScore"]
-            out.append(LiveMatch(doc["name"].rsplit("/", 1)[-1], f["home"], f["away"],
-                                 (int(sets["home"]), int(sets["away"])), f["status"] == "O"))
+            mid, sets = doc["name"].rsplit("/", 1)[-1], (int(f["setScore"]["home"]), int(f["setScore"]["away"]))
+            stats = pdcapi.parse_firestore_stats(doc, pdcapi.Fixture(mid, f["home"], f["away"], *sets))
+            out.append(LiveMatch(mid, f["home"], f["away"], sets, f["status"] == "O", stats))
         except (KeyError, TypeError, ValueError, AttributeError) as e:
             log.warning("partita live non leggibile: %s (%r)", doc.get("name"), e)
     return out

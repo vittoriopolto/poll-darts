@@ -1,6 +1,8 @@
 """Live score: lettura della fonte PDC e messaggio a ogni set."""
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -22,8 +24,8 @@ def doc(mid, home, away, sh, sa, status="O"):
                        "status": {"stringValue": status}}}
 
 
-def M(mid, sh, sa, playing=True):
-    return live.LiveMatch(mid, "Luke Woodhouse", "Man lok Leung", (sh, sa), playing)
+def M(mid, sh, sa, playing=True, stats=None):
+    return live.LiveMatch(mid, "Luke Woodhouse", "Man lok Leung", (sh, sa), playing, stats)
 
 
 CALENDAR = {"data": {"attributes": {"stages": [{"numberOfSets": 5, "fixtures": [
@@ -94,7 +96,7 @@ class GamesDB:
     async def get_matches(self, sid):
         return self.matches[sid]
 
-    async def set_winner(self, mid, w, s1, s2):
+    async def set_winner(self, mid, w, s1=None, s2=None):
         self.saved.append((mid, w, s1, s2))
         m = next(m for ms in self.matches.values() for m in ms if m.id == mid)
         m.winner, m.score1, m.score2 = w, s1, s2
@@ -161,6 +163,63 @@ def test_result_saved_before_the_wait_and_message_after(run):
     # una sola attesa di 30 secondi: prima il salvataggio e l'avviso in privato, dopo i due messaggi nel gruppo
     assert run.waits == [(30, 1, [(10, 2, 0, 3)])]
     assert [c for c, *_ in sent] == [ADMIN, GROUP, GROUP]
+
+
+def add_extras(games):
+    """Domande extra sulla partita 1 della giornata #1: nel bot Leung è il giocatore 1, per la PDC è il 2."""
+    opts = {"180": ["Leung", "Woodhouse", "Pareggio"], "avg": ["Leung", "Woodhouse"],
+            "checkout": ["Leung", "Woodhouse", "Pareggio"]}
+    games.matches[1][1:1] = [Match(100 + i, 1, 1_000_100 + i, "Leung", "Woodhouse", "p", 1, None, options=o, kind=k,
+                                   parent_id=10) for i, (k, o) in enumerate(opts.items())]
+
+
+STATS = pdcapi.Stats(avg=(95.5, 90.1), n180=(3, 5), checkout=(120, 120))
+
+
+def test_extras_saved_when_stats_are_final(run):
+    add_extras(run.games)
+    run.games.matches[1][-1].winner = 1  # resta solo la partita che sta finendo
+    partial = pdcapi.Stats(avg=(95.5, 90.1), n180=(3, 4), checkout=(120, 80))
+    run.tick([M("1", 2, 1, stats=partial)])
+    sent = run.tick([M("1", 3, 1, stats=partial)])
+    assert run.games.saved == [(10, 2, 1, 3)] and "extra le salvo tra" in sent[0][1]
+    assert run.tick([M("1", 3, 1, True, partial)]) == []   # non ancora chiusa dalla PDC
+    assert run.tick([M("1", 3, 1, False, partial)]) == []  # chiusa, prima lettura
+    assert run.tick([M("1", 3, 1, False, STATS)]) == []    # cambiate: si aspetta ancora
+    extras, summary = run.tick([M("1", 3, 1, False, STATS)])
+    # +180 a Leung (1), AVG a Woodhouse (2), chiusura pari (3)
+    assert run.games.saved[1:] == [(100, 1, None, None), (101, 2, None, None), (102, 3, None, None)]
+    assert extras[0] == ADMIN and "💾 Extra salvate" in extras[1] and "(5-3)" in extras[1]
+    assert "Fatto!" in summary[1]
+    assert run.tick([M("1", 3, 1, False, STATS)]) == []
+
+
+def test_extras_with_result_already_there_and_avg_tie(run):
+    add_extras(run.games)
+    run.games.matches[1][0].winner = 2
+    run.games.matches[1][1].winner = 2  # +180 già inserita a mano
+    tie = pdcapi.Stats(avg=(90.0, 90.0), n180=(3, 5), checkout=(120, 60))
+    run.tick([M("1", 2, 1)])
+    run.tick([M("1", 3, 1, False, tie)])
+    (_, text, _), = run.tick([M("1", 3, 1, False, tie)])
+    assert run.games.saved == [(102, 2, None, None)] and "decidi tu" in text and "180" not in text
+
+
+def test_extras_give_up(run, monkeypatch):
+    add_extras(run.games)
+    run.tick([M("1", 2, 1)])
+    run.tick([M("1", 3, 1, False)])
+    assert run.tick([M("1", 3, 1, False)]) == []  # senza statistiche
+    monkeypatch.setattr(h, "now_utc", lambda: NOW + timedelta(minutes=20))
+    (_, text, _), = run.tick([M("1", 3, 1, False)])
+    assert "/leggi_risultati" in text and len(run.games.saved) == 1
+    assert run.tick([M("1", 3, 1, False, STATS)]) == []
+
+
+def test_parse_live_stats():
+    data = json.loads((Path(__file__).parent / "data" / "pdc_firestore_518635.json").read_text())
+    m, = live.parse_live({"documents": [data]})
+    assert m.stats and m.stats.avg[0] > 50
 
 
 def test_stop_during_the_wait(run):
