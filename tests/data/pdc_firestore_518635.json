@@ -1,0 +1,112 @@
+{
+  "name": "projects/professional-darts-corporation/databases/(default)/documents/tournaments/10873/matches/518635",
+  "fields": {
+    "away": {
+      "stringValue": "Ryan Joyce"
+    },
+    "setScore": {
+      "mapValue": {
+        "fields": {
+          "away": {
+            "integerValue": "5"
+          },
+          "home": {
+            "integerValue": "1"
+          }
+        }
+      }
+    },
+    "status": {
+      "stringValue": "C"
+    },
+    "home": {
+      "stringValue": "Alan Soutar"
+    },
+    "currentSet": {
+      "integerValue": "6"
+    },
+    "currentLeg": {
+      "integerValue": "5"
+    },
+    "stats": {
+      "mapValue": {
+        "fields": {
+          "home": {
+            "mapValue": {
+              "fields": {
+                "average3Darts": {
+                  "doubleValue": 91.67
+                },
+                "scores140sPlus": {
+                  "integerValue": "22"
+                },
+                "scores180s": {
+                  "integerValue": "2"
+                },
+                "scores100sPlus": {
+                  "integerValue": "27"
+                },
+                "highestCheckout": {
+                  "integerValue": "96"
+                },
+                "checkouts": {
+                  "integerValue": "9"
+                },
+                "checkouts100sPlus": {
+                  "integerValue": "0"
+                },
+                "checkoutPercentage": {
+                  "integerValue": "36"
+                }
+              }
+            }
+          },
+          "away": {
+            "mapValue": {
+              "fields": {
+                "scores100sPlus": {
+                  "integerValue": "30"
+                },
+                "scores180s": {
+                  "integerValue": "8"
+                },
+                "checkouts100sPlus": {
+                  "integerValue": "1"
+                },
+                "checkoutPercentage": {
+                  "doubleValue": 60.71
+                },
+                "highestCheckout": {
+                  "integerValue": "116"
+                },
+                "scores140sPlus": {
+                  "integerValue": "15"
+                },
+                "average3Darts": {
+                  "doubleValue": 95.55
+                },
+                "checkouts": {
+                  "integerValue": "17"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "legScore": {
+      "mapValue": {
+        "fields": {
+          "away": {
+            "integerValue": "3"
+          },
+          "home": {
+            "integerValue": "2"
+          }
+        }
+      }
+    }
+  },
+  "createTime": "2027-01-01T12:49:37.900918Z",
+  "updateTime": "2027-01-01T14:10:17.377397Z"
+}

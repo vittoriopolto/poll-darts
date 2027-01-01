@@ -822,6 +822,8 @@ async def scenario_pdc(monkeypatch):
             return {"data": [{"id": "10873", "attributes": {"startDate": "2000-01-01", "endDate": "2100-01-01"}}]}
         if url == pdcapi.TOURNAMENTS_URL + "/10873":
             return json.loads((data / "pdc_torneo.json").read_text())
+        if "firestore" in url:  # scheda della partita non ancora nel database
+            raise pdcapi.FetchError("404")
         fid = url.split("/")[-2]
         return json.loads((data / f"pdc_timeline_{fid}.json").read_text())
     monkeypatch.setattr(pdcapi, "_fetch", fake_fetch)
